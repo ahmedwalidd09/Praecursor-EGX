@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from time import perf_counter
+import pytest
+
+pytest.importorskip("PySide6")
 
 from praecursor.desktop.controllers.workspace import WorkspaceController
 from praecursor.desktop.main_window import MainWindow

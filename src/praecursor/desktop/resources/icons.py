@@ -144,3 +144,9 @@ def nav_icon(name: str, color: str = COLORS["text_secondary"], size: int = 16) -
 def nav_icon_size() -> QSize:
     """Standard icon size used across controls and navigation."""
     return QSize(16, 16)
+
+
+def clear_icon_caches() -> None:
+    """Release cached Qt QIcon/QPixmap instances before QApplication destruction."""
+    app_icon.cache_clear()
+    nav_icon.cache_clear()

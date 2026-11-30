@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QApplication
+
+if importlib.util.find_spec("PySide6") is None:
+    collect_ignore_glob = ["test_*.py"]
 
 
 def pytest_configure(config):
@@ -17,14 +20,22 @@ def pytest_configure(config):
 
 @pytest.fixture(scope="session")
 def qt_app():
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from praecursor.desktop.resources.icons import clear_icon_caches
+
     app = QApplication.instance()
     if app is None:
         app = QApplication(["praecursor-test"])
     yield app
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    clear_icon_caches()
+    app.processEvents()
     import gc
 
     gc.collect()
-    app.processEvents()
 
 
 @pytest.fixture()
@@ -43,12 +54,10 @@ def sample_snapshot() -> dict[str, Any]:
     bars_comi = [
         ["2026-11-18", 80.0, 81.5, 79.4, 81.0, 1200000, ["egx"]],
         ["2026-11-19", 81.0, 82.2, 80.6, 82.0, 1450000, ["egx"]],
-        # Skip 2026-11-22 (Sunday session gap) to test gap detection after Fri-Sat weekend
         ["2026-11-23", 82.1, 83.4, 81.8, 83.1, 1650000, ["egx"]],
         ["2026-11-24", 83.1, 84.0, 82.5, 83.7, 1500000, ["egx"]],
         ["2026-11-25", 83.7, 84.9, 83.2, 84.5, 1920000, ["egx"]],
         ["2026-11-26", 84.5, 85.4, 84.0, 85.1, 2100000, ["egx"]],
-        # Future bar after feature_session to verify historical cutoff isolation
         ["2026-11-29", 85.2, 87.2, 85.0, 86.8, 2500000, ["egx"]],
     ]
     return {

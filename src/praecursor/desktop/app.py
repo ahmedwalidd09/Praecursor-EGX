@@ -139,12 +139,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         rc = app.exec()
         import gc
 
+        from praecursor.desktop.resources.icons import clear_icon_caches
+
         if _server is not None:
             _server.close()
         if window is not None:
             window.deleteLater()
         if controller is not None:
             controller.deleteLater()
+        clear_icon_caches()
         app.processEvents()
         del window, _server, controller
         gc.collect()

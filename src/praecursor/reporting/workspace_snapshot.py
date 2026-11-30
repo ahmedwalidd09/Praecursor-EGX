@@ -131,7 +131,7 @@ def projection(database, validation_dir, as_of, asset_identity, partial_failures
             raise ValueError("No original saved scan for the workspace")
         outcome_exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='verified_outcomes'").fetchone()
         verified = conn.execute("SELECT max(resolved_session) FROM verified_outcomes").fetchone()[0] if outcome_exists else None
-    raw = overview(database, run_id=original["run_id"], validation_dir=validation_dir, include_private=True)
+    raw = overview(database, run_id=original["run_id"], validation_dir=validation_dir, include_private=True, immutable=True)
     signals = [dict(subset(r, SIGNAL_FIELDS),
                     shortlist=subset(r["shortlist"], SHORTLIST_FIELDS) if r["shortlist"] else None,
                     plans={h: subset(plan, PLAN_FIELDS) for h, plan in r["plans"].items() if plan})
@@ -175,6 +175,7 @@ def projection(database, validation_dir, as_of, asset_identity, partial_failures
             disclosure_study=subset(research.get("disclosure_study", {}), DISCLOSURE_STUDY_FIELDS),
             adaptive_levels=research.get("adaptive_levels", {}),
             shadow_experiments=research.get("shadow_experiments", []),
+            indicator_study=research.get("indicator_study", {}),
         ),
     )
     return dict(version=VERSION, generated_at=as_of.isoformat(), asset_identity=asset_identity,
@@ -402,8 +403,7 @@ class WorkspaceFeed:
             if self.state is None or identity != self.state["asset_identity"]:
                 state = validate(cloud_projection(as_of, identity, digest, self.state), now)
                 if not advances(state, self.state):
-                    self.cached = False
-                    return True
+                    return False
                 payload = json.dumps(state, ensure_ascii=False, allow_nan=False).encode()
                 if len(payload) > MAX_BYTES:
                     raise ValueError("Projected workspace exceeds cache limit")

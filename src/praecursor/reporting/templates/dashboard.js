@@ -38,6 +38,10 @@ function renderResearch(){
       const cohorts=Object.entries(perf.by_selection_policy).map(([k,v])=>k+': '+v.sessions+' sessions').join(' · ');
       maturity.append(el('p','Selection-policy cohorts · '+cohorts+'.'));
     }
+    const ind=r.indicator_study;
+    if(ind&&ind.status){
+      maturity.append(el('p','Indicator study ('+(ind.version||'indicator-study-v1')+', shadow) · '+ind.status+' · '+(ind.mature_sessions||0)+'/'+(ind.minimum_mature_sessions||40)+' mature '+(ind.active_selection_policy||'')+' sessions. Active scoring unchanged.'));
+    }
     if(!maturity.children.length)maturity.append(el('p','No experimental protocol counts saved yet.'));
   }
   text('disclosure-status',(feed.status||'Not collected')+' · '+(feed.message||'The scheduled collector will archive the latest official records.')+(feed.last_success_at?' · Last success '+new Date(feed.last_success_at).toLocaleString('en-GB'):''));

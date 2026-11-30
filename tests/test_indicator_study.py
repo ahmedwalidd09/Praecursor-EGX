@@ -2,10 +2,21 @@ from datetime import date, timedelta
 import json
 import sqlite3
 
-from praecursor.analysis.indicator_study import indicator_inventory, run_indicator_study
+import pytest
+
+from praecursor.analysis.indicator_study import (
+    CORE_GROUPED_COMPONENTS,
+    MICROSTRUCTURE_PROXY_COMPONENTS,
+    OVERLAPPING_OSCILLATOR_COMPONENTS,
+    indicator_inventory,
+    run_indicator_study,
+)
 from praecursor.analysis.outcomes import LABEL_VERSION
+from praecursor.analysis.research import measurement_samples
 from praecursor.analysis.verified_history import SCHEMA as VERIFIED_SCHEMA
+from praecursor.analysis.weekly_report import build_weekly, format_weekly
 from praecursor.ml.features import FEATURES, FEATURE_VERSION
+from praecursor.reporting.overview import overview
 from praecursor.scoring.opportunity_score import OpportunityScorer
 from praecursor.storage.price_cache import PriceCache
 from praecursor.storage.signal_history import SignalHistoryStore
@@ -16,12 +27,15 @@ def test_user_facing_components_use_honest_daily_ohlcv_names_and_keep_serialized
     stock = build_stock(symbol="COMI", days=260, daily_change=0.15, volume_step=50)
     score = OpportunityScorer().score(stock)
 
-    # Serialized keys expected by ML/features and historical payloads remain intact.
     for key in ("OrderFlowImbalance", "RecentBlockTrade", "DistributionExhaustion",
                 "LiquidityVacuumScore", "ClosingAggression", "VSA_Absorption"):
         assert key in score.indicator_values
 
-    names = [c.name for c in score.components]
+    names = {c.name for c in score.components}
+    assert CORE_GROUPED_COMPONENTS <= names
+    assert MICROSTRUCTURE_PROXY_COMPONENTS <= names
+    assert OVERLAPPING_OSCILLATOR_COMPONENTS <= names
+
     reasons = " ".join(c.reason for c in score.components).lower()
     assert "Order Flow" not in names
     assert "Liq Vacuum" not in names
@@ -33,14 +47,13 @@ def test_user_facing_components_use_honest_daily_ohlcv_names_and_keep_serialized
     assert len(indicator_inventory()) == len(score.components)
 
 
-def _seed_study_db(path, sessions_count):
+def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
     SignalHistoryStore(path)
     PriceCache(path)
     start = date(2026, 1, 4)
-    # Build weekday trading sessions (Sun-Thu).
     sessions = []
     cur = start
-    while len(sessions) < sessions_count + 2:
+    while len(sessions) < sessions_count + include_legacy_sessions + 2:
         if cur.weekday() in (6, 0, 1, 2, 3):
             sessions.append(cur)
         cur += timedelta(days=1)
@@ -59,13 +72,15 @@ def _seed_study_db(path, sessions_count):
         "EMA20": 10.0, "EMA50": 9.5, "EMA200": 9.0,
         "OrderFlowImbalance": 2.0, "RecentBlockTrade": 1.0, "LiquidityVacuumScore": 0.9,
     }
+    total = sessions_count + include_legacy_sessions
     with sqlite3.connect(path) as conn:
         conn.executescript(VERIFIED_SCHEMA)
-        for idx in range(sessions_count):
+        for idx in range(total):
             feat = sessions[idx]
             target = sessions[idx + 1]
             run_id = idx + 1
             gen_at = f"{feat.isoformat()}T18:30:00+00:00"
+            policy_name = "legacy-raw-units" if idx < include_legacy_sessions else "verified-egp-v1"
             conn.execute(
                 "INSERT INTO scanner_runs (id,generated_at,source_name,symbols,success_count,error_count) "
                 "VALUES (?,?,'tradingview','[]',8,0)",
@@ -74,7 +89,9 @@ def _seed_study_db(path, sessions_count):
             for s_idx in range(8):
                 sym = f"SYM{s_idx}"
                 vals = dict(base_values, RSI14=55.0 + s_idx)
-                shortlist = json.dumps({"policy": "verified-egp-v1", "as_of": gen_at, "status": "verified", "currency": "EGP", "exclusion": None})
+                shortlist = None if policy_name == "legacy-raw-units" else json.dumps(
+                    {"policy": policy_name, "as_of": gen_at, "status": "verified", "currency": "EGP", "exclusion": None}
+                )
                 conn.execute(
                     """INSERT INTO scanner_signals
                        (run_id,generated_at,rank,candidate_rank,symbol,company,opportunity_score,
@@ -97,26 +114,73 @@ def _seed_study_db(path, sessions_count):
         conn.commit()
 
 
-def test_indicator_study_respects_insufficient_history_and_maturity_purged_splits(tmp_path):
+def test_indicator_study_separates_policies_matches_weighting_and_labels_provenance(tmp_path):
     small_db = tmp_path / "small.db"
-    _seed_study_db(small_db, 12)
+    _seed_study_db(small_db, 12, include_legacy_sessions=3)
     small = run_indicator_study(small_db, min_sessions=40)
     assert small["status"] == "insufficient_history"
+    assert small["active_selection_policy"] == "verified-egp-v1"
     assert small["mature_sessions"] == 12
+    assert small["by_selection_policy"]["legacy-raw-units"]["mature_sessions"] == 3
     assert small["adopted_change"] is False
+    # Guard against min_sessions < 3 split crash.
+    assert run_indicator_study(small_db, min_sessions=2)["status"] == "insufficient_history"
 
     large_db = tmp_path / "large.db"
-    _seed_study_db(large_db, 45)
+    _seed_study_db(large_db, 45, include_legacy_sessions=5)
     res = run_indicator_study(large_db, min_sessions=40)
     assert res["status"] == "evaluated"
+    assert res["active_selection_policy"] == "verified-egp-v1"
     assert res["adopted_change"] is False
     assert set(res["policies"]) == {
+        "actual-active-shortlist",
         "existing-opportunity-v1",
         "core-grouped-v1",
         "drop-ohlcv-microstructure-proxies-v1",
         "drop-overlapping-oscillators-v1",
     }
-    for policy in res["policies"].values():
+    assert res["policies"]["actual-active-shortlist"]["provenance"] == "published_prediction"
+    for name, policy in res["policies"].items():
+        if name != "actual-active-shortlist":
+            assert policy["provenance"] == "retrospective_component_reconstruction"
         assert policy["adopted"] is False
         assert policy["execution_coverage"] == 1.0
-        assert policy["sessions"] == res["splits"]["test_sessions"]
+        assert policy["complete_sessions"] == res["splits"]["test_sessions"]
+        assert policy["excess_vs_universe_pct"] == pytest.approx(
+            policy["mean_net_return_pct"] - policy["universe_mean_net_return_pct"]
+        )
+
+
+def test_scheduled_export_and_weekly_paths_persist_and_surface_indicator_study(tmp_path, monkeypatch):
+    from tools import export_learning_samples
+    import praecursor.ml.published as pub
+
+    db_path = tmp_path / "database" / "praecursor.db"
+    db_path.parent.mkdir(parents=True)
+    _seed_study_db(db_path, 6)
+
+    monkeypatch.setattr(export_learning_samples, "ROOT", tmp_path)
+    orig_pub = pub.published_samples
+    monkeypatch.setattr(export_learning_samples, "published_samples", lambda _p: orig_pub(db_path))
+
+    export_learning_samples.main()
+
+    study_file = tmp_path / "reports/indicator_study.json"
+    evidence_file = tmp_path / "reports/research_evidence.json"
+    assert study_file.is_file()
+    assert evidence_file.is_file()
+    study = json.loads(study_file.read_text(encoding="utf-8"))
+    evidence = json.loads(evidence_file.read_text(encoding="utf-8"))
+    assert study["status"] == "insufficient_history"
+    assert study["mature_sessions"] == 6
+    assert evidence["indicator_study"]["mature_sessions"] == 6
+
+    ov = overview(db_path, validation_dir=tmp_path / "reports")
+    assert ov["research"]["indicator_study"]["mature_sessions"] == 6
+
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        weekly = build_weekly(conn, measurement_samples(conn), date(2026, 1, 15))
+        text = format_weekly(weekly)
+    assert weekly["indicator_study"]["mature_sessions"] == 6
+    assert "Indicator study (indicator-study-v1, shadow): insufficient_history (6/40 mature verified-egp-v1 sessions)" in text

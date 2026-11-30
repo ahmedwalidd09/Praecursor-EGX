@@ -106,11 +106,13 @@ def event_cohorts(conn, frame):
 
 def save_research(conn, frame):
     from praecursor.analysis.disclosure_study import disclosure_study_summary
+    from praecursor.analysis.indicator_study import run_indicator_study_conn
     conn.row_factory=sqlite3.Row
     conn.execute("CREATE TABLE IF NOT EXISTS research_snapshots (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")
     report=dict(updated_at=datetime.now(timezone.utc).isoformat(),performance=frozen_evidence(frame),
                 data_health=data_health(conn),event_cohorts=event_cohorts(conn,frame),
-                disclosure_study=disclosure_study_summary(conn))
+                disclosure_study=disclosure_study_summary(conn),
+                indicator_study=run_indicator_study_conn(conn))
     conn.execute("INSERT OR REPLACE INTO research_snapshots VALUES (1,?)",(json.dumps(report,allow_nan=False),))
     conn.commit()
     return report

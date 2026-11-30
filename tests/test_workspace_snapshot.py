@@ -131,7 +131,9 @@ def test_cache_fallback_rejects_bad_and_regressive_assets_and_recovers(tmp_path,
     old["generated_at"] = "2026-11-16T15:01:00+00:00"
     monkeypatch.setattr(workspace, "cloud_projection", lambda *args: old)
     feed.next_check = 0
-    assert feed.read()["verified_through"] == "2026-11-15"
+    regressive = feed.read()
+    assert regressive["verified_through"] == "2026-11-15"
+    assert regressive["source_mode"] == "Cached cloud snapshot"
     assert cache.read_bytes() == token
 
     newer = saved()

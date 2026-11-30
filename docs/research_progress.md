@@ -296,9 +296,13 @@ legacy reconstruction.
   and `regime.py`. Renamed misleading daily-OHLCV presentation labels (`Order Flow` →
   `Close-Range Volume Proxy`, `Liq Vacuum` → `Overhead Range Proxy`, `Distribution` →
   `Volume/Progress Proxy`, `VSA Absorption` → `Volume Absorption Proxy`) while preserving
-  all serialized keys. Added `indicator_study.py` (4 predeclared policies, maturity-purged
-  splits); on live `db-latest`, only 3 completely mature eligible sessions exist across
-  15 eligible sessions (`< 40` required), so active weights remain unchanged (`insufficient_history`).
+  all serialized keys. Added `indicator_study.py` (`indicator-study-v1`, comparing
+  `actual-active-shortlist` and 4 predeclared `retrospective_component_reconstruction`
+  policies per `selection_policy` cohort on maturity-purged chronological splits,
+  integrated into `export_learning_samples.py` and `weekly_report.py`); on live
+  `db-latest`, `verified-egp-v1` has 1 mature eligible session across 10 eligible
+  sessions (`1,785` rows) and `legacy-raw-units` has 2 across 5 (`980` rows) vs. 40
+  required, so active weights remain unchanged (`insufficient_history`).
 - **Evidence maturity & UI clarity**: Updated `home.html`, `dashboard.js`, `landing.html`,
   and `news.js` to display rank vs. paper eligibility, setup score vs. unvalidated probability,
   active vs. shadow plans, `Unknown` when 0 resolved signals exist, and adaptive/disclosure/filter

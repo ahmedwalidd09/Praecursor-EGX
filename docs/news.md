@@ -26,6 +26,13 @@ editorial items display their personal-use headline (or cloud topic link once ou
 of local cache) with a direct link to the original article. The CBE page rejected
 automated requests during source verification, so central-bank coverage comes
 through the enabled feeds.
+
+### Cloud vs. local boundary
+
+| Content | Processed in GitHub Actions (cloud `news.json`) | Processed on this laptop (`NewsFeed`) |
+| --- | --- | --- |
+| Official EGX notices (`egx`) | Yes — title, Arabic title, deterministic factual summary/excerpt (`extracted_facts` / `official_excerpt`), tickers, timestamps, link | Served from cloud/cached snapshot |
+| Arab Finance editorial (`macro`, `banking`) | Link index only — derived topic, category, canonical URL, timestamps (no headline or article text) | Personal-use RSS headline lookup + local bounded retention (`data/news-local-headlines.json`); no cloud editorial summaries |
 [EGX](https://beta.egx.com.eg/en) · [Arab Finance RSS](https://www.arabfinance.com/en/RSS/RSSList) · [Publisher terms](https://www.arabfinance.com/en/home/terms)
 
 The local dashboard checks for a newly published index at most once per five

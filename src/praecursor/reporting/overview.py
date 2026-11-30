@@ -24,7 +24,7 @@ def clean(value):
     return value
 
 
-def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports", include_private=True):
+def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports", include_private=True, immutable=False):
     result=dict(signals=[],scan=None,price_session=None,expected_session=completed_session().isoformat(),
                 outcomes={},validation={},model_status="Technical scoring",stale=True,history=[],paper={},disclosures={},research={})
     for horizon in ("next_day","swing"):
@@ -33,7 +33,10 @@ def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports",
             result["validation"][horizon]=json.loads(path.read_text(encoding="utf-8"))
     if not Path(database).exists():
         return clean(result)
-    with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True)) as conn:
+    mode = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    with closing(sqlite3.connect(Path(database).resolve().as_uri() + mode, uri=True)) as conn:
+        if immutable:
+            conn.execute("PRAGMA trusted_schema=OFF")
         conn.row_factory=sqlite3.Row
         result["history"] = prediction_history(conn)
         if include_private:
@@ -41,7 +44,10 @@ def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports",
             result["disclosures"] = disclosure_summary(conn)
         result["research"] = research_summary(conn)
         from praecursor.analysis.adaptive_levels import adaptive_summary
+        from praecursor.analysis.indicator_study import run_indicator_study_conn
         result["research"]["adaptive_levels"] = adaptive_summary(conn)
+        if "indicator_study" not in result["research"]:
+            result["research"]["indicator_study"] = run_indicator_study_conn(conn)
         if "shadow_experiments" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
             sess_exists = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='shadow_sessions'").fetchone())
             result["research"]["shadow_experiments"] = [

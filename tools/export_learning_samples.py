@@ -28,6 +28,7 @@ def main():
     (ROOT / "reports/shadow_experiments.json").write_text(json.dumps(experiments, indent=2), encoding="utf-8")
     (ROOT / "reports/research_evidence.json").write_text(json.dumps(research, indent=2), encoding="utf-8")
     (ROOT / "reports/adaptive_levels.json").write_text(json.dumps(adaptive, indent=2, allow_nan=False), encoding="utf-8")
+    (ROOT / "reports/indicator_study.json").write_text(json.dumps(research["indicator_study"], indent=2, allow_nan=False), encoding="utf-8")
     (ROOT / "reports/learning_feedback.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
 

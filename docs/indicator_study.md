@@ -40,21 +40,27 @@ institutional/block-trade counterparty identity.
 
 ## Predeclared comparison protocol (shadow only)
 
-Implemented in `src/praecursor/analysis/indicator_study.py` over `original_predictions`
-filtered by `eligible_features` (`verified-egp-v1` universe, `next_day` horizon, 25 bps
-net return scenario) with chronological 60/20/20 fit/tune/test splits, maturity purging
-(`resolved_session < next_split_start`), and overlap-aware block-bootstrap intervals:
+Implemented in `src/praecursor/analysis/indicator_study.py` (`indicator-study-v1`),
+automated via `tools/export_learning_samples.py` (`reports/indicator_study.json` and
+`research_snapshots`) and `src/praecursor/analysis/weekly_report.py` (`weekly_review.json`),
+and surfaced in the dashboard under **Experimental protocols and gate maturity**.
+Cohorts are separated by `selection_policy` (`verified-egp-v1` vs. `legacy-raw-units`),
+evaluated over `original_predictions` filtered by `eligible_features` (`next_day` horizon,
+25 bps net return scenario) using chronological 60/20/20 fit/tune/test splits, maturity
+purging (`resolved_session < next_split_start`), and equal-weighted complete-session means
+matching `block_mean_interval`:
 
-1. `existing-opportunity-v1` — active 55-component baseline
-2. `core-grouped-v1` — 9 representative core daily OHLCV families (`EMA Alignment`, `ADX`, `RSI14 momentum`, `MACD confirmation`, `Momentum20`, `Relative Volume20`, `Breakout setup`, `Volatility`, `Turnover`)
-3. `drop-ohlcv-microstructure-proxies-v1` — baseline minus the 6 daily-bar microstructure proxies
-4. `drop-overlapping-oscillators-v1` — baseline minus 7 overlapping oscillator/momentum transforms
+1. `actual-active-shortlist` (`published_prediction`) — actual saved top-5 shortlist (`candidate_rank` 1–5)
+2. `existing-opportunity-v1` (`retrospective_component_reconstruction`) — active 55-component `OpportunityScorer` baseline
+3. `core-grouped-v1` (`retrospective_component_reconstruction`) — 9 representative core daily OHLCV families (`EMA Alignment`, `ADX`, `RSI14 momentum`, `MACD confirmation`, `Momentum20`, `Relative Volume20`, `Breakout setup`, `Volatility`, `Turnover`)
+4. `drop-ohlcv-microstructure-proxies-v1` (`retrospective_component_reconstruction`) — baseline minus the 6 daily-bar microstructure proxies
+5. `drop-overlapping-oscillators-v1` (`retrospective_component_reconstruction`) — baseline minus 7 overlapping oscillator/momentum transforms
 
 ## November 30, 2026 live cloud state
 
-Evaluated on `db-latest` (`2026-11-30T00:40:11Z`):
-- Eligible sessions observed: **15** (`2,765` eligible symbol-session rows)
-- Completely mature resolved eligible sessions: **3**
-- Minimum required before held-out comparison: **40**
+Evaluated on `db-latest` (`2026-11-30T00:40:11Z`), active selection policy `verified-egp-v1`:
+- `verified-egp-v1`: **1** completely mature eligible session (`10` eligible sessions, `1,785` rows)
+- `legacy-raw-units`: **2** completely mature eligible sessions (`5` eligible sessions, `980` rows)
+- Minimum required mature sessions before held-out comparison: **40**
 - Decision: `insufficient_history` — active scoring remains unchanged; forward evidence
   continues collecting automatically.

@@ -5,7 +5,12 @@ __pycache__/
 
 # Virtual environments
 .venv/
+.venv-desktop/
 venv/
+dist/
+build/
+outputs/desktop/
+*.egg-info/
 
 # VS Code
 .vscode/

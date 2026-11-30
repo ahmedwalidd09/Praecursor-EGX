@@ -28,6 +28,8 @@ Show real saved records only. Old scans explicitly marked historical. Setup scor
 Shared header, primary/secondary buttons, landing instrument, session strip, numbered approach rows, dashboard notice, metrics, searchable/filterable table, stock details dialog, model evidence, task progress, live feedback toast. Theme and behavior are shared between the local app and static export through reporting/pages.py.
 
 ## Last updated
+2026-11-30: Implemented the native Windows Qt Widgets desktop application (`Praecursor.exe`, PySide6, v0.5.0) preserving the exact graphite/silver monochrome palette paired with a high-contrast `#E5E5E5` `QPainter` candlestick+volume canvas. Replaces the legacy browser launcher for the primary desktop shortcut while retaining existing web routes and cloud schedules. See `docs/desktop_app.md`.
+
 2026-11-12: Telegram candidate charts use a portrait silver-and-charcoal layout with dated saved levels, patterned candle direction, and a short evidence strip. Plot geometry retains the underlying price precision. The reward-to-risk label uses the reference close and appears for valid saved levels.
 
 2026-11-10: Added a prospective paper ledger, matched-universe evidence, data limitations and official disclosure rows. All results distinguish measured observations from execution scenarios. Empty states remain explicit; source links open the official exchange in a new tab. No new color tokens or UI dependencies.

@@ -1,0 +1,494 @@
+"""Main native desktop window shell for Praecursor."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from PySide6.QtCore import QEvent, QTimer, Qt
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QResizeEvent, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QStackedWidget,
+    QStatusBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from praecursor.desktop.controllers.workspace import WorkspaceController
+from praecursor.desktop.navigation import ROUTE_MAP, ROUTES
+from praecursor.desktop.resources.icons import app_icon, nav_icon, nav_icon_size
+from praecursor.desktop.services.settings import (
+    DesktopSettings,
+    clamp_window_geometry,
+    save_settings,
+)
+from praecursor.desktop.theme import COLORS, apply_theme
+from praecursor.desktop.widgets.command_palette import CommandPalette
+from praecursor.desktop.widgets.navigation_rail import NavigationRail
+from praecursor.desktop.widgets.session_strip import SessionStrip
+from praecursor.desktop.widgets.state_panel import StatePanel
+
+_LOG = logging.getLogger("praecursor.desktop.window")
+
+
+class MainWindow(QMainWindow):
+    """Frameless-free native Windows desktop shell for Praecursor."""
+
+    def __init__(
+        self,
+        settings: DesktopSettings,
+        controller: WorkspaceController,
+        *,
+        startup_notice: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.controller = controller
+        self._snapshot: dict[str, Any] | None = None
+        self._news: dict[str, Any] | None = None
+        self._operations: dict[str, Any] | None = None
+        self._route_history: list[str] = []
+        self._current_route = settings.last_route if settings.last_route in ROUTE_MAP else "overview"
+        self._manual_rail_override: bool | None = None
+
+        self.setWindowTitle("Praecursor — Market Workspace")
+        self.setWindowIcon(app_icon())
+        self.setMinimumSize(720, 560)
+
+        rect, maximized = clamp_window_geometry(settings.window_geometry)
+        self.setGeometry(rect)
+        if maximized:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+
+        central = QWidget()
+        central.setObjectName("centralRoot")
+        self.setCentralWidget(central)
+
+        root_layout = QHBoxLayout(central)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self.rail = NavigationRail(self)
+        self.rail.set_touch_friendly(settings.touch_friendly)
+        self.rail.set_collapsed(settings.rail_collapsed)
+        self.rail.routeSelected.connect(self.navigate_to)
+        self.rail.collapseToggled.connect(self._on_manual_rail_toggle)
+        root_layout.addWidget(self.rail)
+
+        content_host = QWidget()
+        content_layout = QVBoxLayout(content_host)
+        content_layout.setContentsMargins(20, 16, 20, 14)
+        content_layout.setSpacing(12)
+        root_layout.addWidget(content_host, 1)
+
+        # Workspace Header
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(12)
+
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        self.page_title = QLabel("Overview")
+        self.page_title.setProperty("role", "pageTitle")
+        self.page_subtitle = QLabel("Morning briefing, verified shortlist, and market trust status")
+        self.page_subtitle.setProperty("role", "secondary")
+        self.page_subtitle.setWordWrap(True)
+        title_col.addWidget(self.page_title)
+        title_col.addWidget(self.page_subtitle)
+        header_row.addLayout(title_col, 1)
+
+        self.search_trigger_btn = QPushButton("Quick Switcher  Ctrl+K")
+        self.search_trigger_btn.setIcon(nav_icon("search", COLORS["text_secondary"]))
+        self.search_trigger_btn.setIconSize(nav_icon_size())
+        self.search_trigger_btn.setAccessibleName("Open Quick Switcher Ctrl+K")
+        self.search_trigger_btn.clicked.connect(self.open_command_palette)
+        header_row.addWidget(self.search_trigger_btn)
+
+        self.refresh_btn = QPushButton("Refresh view")
+        self.refresh_btn.setProperty("variant", "primary")
+        self.refresh_btn.setIcon(nav_icon("refresh", COLORS["on_silver"]))
+        self.refresh_btn.setIconSize(nav_icon_size())
+        self.refresh_btn.setAccessibleName("Refresh cloud snapshot and news view")
+        self.refresh_btn.clicked.connect(lambda: self.controller.refresh_all(force=True))
+        header_row.addWidget(self.refresh_btn)
+
+        content_layout.addLayout(header_row)
+
+        self.session_strip = SessionStrip(self)
+        content_layout.addWidget(self.session_strip)
+
+        # Non-blocking toast banner for copy/save/recovery notifications
+        self.toast_banner = QFrame()
+        self.toast_banner.setObjectName("toastBanner")
+        self.toast_banner.setStyleSheet(
+            f"#toastBanner {{ background-color: {COLORS['surface_raised']}; "
+            f"border: 1px solid {COLORS['control_border']}; border-radius: 6px; }}"
+        )
+        toast_layout = QHBoxLayout(self.toast_banner)
+        toast_layout.setContentsMargins(12, 6, 12, 6)
+        self.toast_label = QLabel("")
+        self.toast_label.setProperty("role", "secondary")
+        toast_dismiss = QPushButton("Dismiss")
+        toast_dismiss.clicked.connect(self.toast_banner.hide)
+        toast_layout.addWidget(self.toast_label, 1)
+        toast_layout.addWidget(toast_dismiss)
+        self.toast_banner.hide()
+        content_layout.addWidget(self.toast_banner)
+
+        self.stack = QStackedWidget()
+        self.stack.setAccessibleName("Active workspace")
+        content_layout.addWidget(self.stack, 1)
+
+        self._pages: dict[str, QWidget] = {}
+        self._build_pages()
+
+        status = QStatusBar()
+        self.setStatusBar(status)
+        self._status_left = QLabel("Ready")
+        self._status_right = QLabel("Read-only desktop workspace · No local scans triggered on open")
+        self._status_right.setProperty("role", "muted")
+        status.addWidget(self._status_left, 1)
+        status.addPermanentWidget(self._status_right)
+
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self.toast_banner.hide)
+
+        self._wire_controller()
+        self._register_shortcuts()
+
+        self.navigate_to(self._current_route, record_history=False)
+        if startup_notice:
+            self.show_toast(startup_notice, duration_ms=7000)
+
+    def _build_pages(self) -> None:
+        builders = {
+            "overview": self._make_overview_page,
+            "candidates": self._make_candidates_page,
+            "history": self._make_history_page,
+            "research": self._make_research_page,
+            "news": self._make_news_page,
+            "operations": self._make_operations_page,
+            "settings": self._make_settings_page,
+        }
+        for route in ROUTES:
+            widget = builders[route.route_id]()
+            self._pages[route.route_id] = widget
+            self.stack.addWidget(widget)
+
+    def _make_overview_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.overview import OverviewPage
+
+            page = OverviewPage(self)
+            page.openCandidateRequested.connect(self.open_candidate_symbol)
+            page.openRouteRequested.connect(self.navigate_to)
+            return page
+        except ImportError:
+            return StatePanel("Overview", "Initializing Overview workspace...")
+
+    def _make_candidates_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.candidates import CandidatesPage
+
+            page = CandidatesPage(self.settings, self)
+            page.openHistoryRequested.connect(self.open_history_symbol)
+            page.openOperationsRequested.connect(lambda: self.navigate_to("operations"))
+            page.statusMessage.connect(self.show_toast)
+            page.splitterMoved.connect(self._on_candidate_splitter_moved)
+            return page
+        except ImportError:
+            return StatePanel("Candidates", "Initializing Candidates workspace...")
+
+    def _make_history_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.history import HistoryPage
+
+            page = HistoryPage(self)
+            page.openCandidateRequested.connect(self.open_candidate_symbol)
+            page.statusMessage.connect(self.show_toast)
+            return page
+        except ImportError:
+            return StatePanel("Prediction History", "Initializing Prediction History workspace...")
+
+    def _make_research_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.research import ResearchPage
+
+            return ResearchPage(self)
+        except ImportError:
+            return StatePanel("Research", "Initializing Research workspace...")
+
+    def _make_news_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.news import NewsPage
+
+            page = NewsPage(self)
+            page.refreshRequested.connect(lambda: self.controller.refresh_news(force=True))
+            return page
+        except ImportError:
+            return StatePanel("News", "Initializing News workspace...")
+
+    def _make_operations_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.operations import OperationsPage
+
+            page = OperationsPage(self)
+            page.refreshRequested.connect(self.controller.refresh_operations)
+            page.statusMessage.connect(self.show_toast)
+            return page
+        except ImportError:
+            return StatePanel("Operations", "Initializing Operations workspace...")
+
+    def _make_settings_page(self) -> QWidget:
+        try:
+            from praecursor.desktop.pages.settings import SettingsPage
+
+            page = SettingsPage(self.settings, self)
+            page.settingsApplied.connect(self._apply_live_settings)
+            page.clearCacheRequested.connect(self._clear_caches)
+            page.statusMessage.connect(self.show_toast)
+            return page
+        except ImportError:
+            return StatePanel("Settings & About", "Initializing Settings workspace...")
+
+    def _wire_controller(self) -> None:
+        self.controller.workspaceLoaded.connect(self._on_workspace_loaded)
+        self.controller.newsLoaded.connect(self._on_news_loaded)
+        self.controller.operationsLoaded.connect(self._on_operations_loaded)
+        self.controller.refreshStateChanged.connect(self._on_refresh_state)
+        self.controller.refreshError.connect(self._on_refresh_error)
+        self.controller.set_auto_refresh_minutes(self.settings.auto_refresh_minutes)
+
+    def _register_shortcuts(self) -> None:
+        palette_sc = QShortcut(QKeySequence("Ctrl+K"), self)
+        palette_sc.activated.connect(self.open_command_palette)
+
+        find_sc = QShortcut(QKeySequence("Ctrl+F"), self)
+        find_sc.activated.connect(self._focus_active_search)
+
+        refresh_sc = QShortcut(QKeySequence("F5"), self)
+        refresh_sc.activated.connect(lambda: self.controller.refresh_all(force=True))
+
+        back_sc = QShortcut(QKeySequence("Alt+Left"), self)
+        back_sc.activated.connect(self.navigate_back)
+
+        esc_sc = QShortcut(QKeySequence("Escape"), self)
+        esc_sc.activated.connect(self._handle_escape)
+
+        for idx, route in enumerate(ROUTES, start=1):
+            sc = QShortcut(QKeySequence(f"Ctrl+{idx}"), self)
+            sc.activated.connect(lambda r=route.route_id: self.navigate_to(r))
+
+    def navigate_to(self, route_key: str, *, record_history: bool = True) -> None:
+        if route_key not in self._pages:
+            return
+        if record_history and self._current_route != route_key:
+            self._route_history.append(self._current_route)
+            if len(self._route_history) > 25:
+                self._route_history.pop(0)
+        self._current_route = route_key
+        self.settings.last_route = route_key
+        route = ROUTE_MAP[route_key]
+        self.page_title.setText(route.label)
+        self.page_subtitle.setText(route.description)
+        self.rail.set_active_route(route_key)
+        self.stack.setCurrentWidget(self._pages[route_key])
+
+        if route_key == "operations" and self._operations is None:
+            self.controller.refresh_operations()
+
+    def navigate_back(self) -> None:
+        while self._route_history:
+            prev = self._route_history.pop()
+            if prev in self._pages and prev != self._current_route:
+                self.navigate_to(prev, record_history=False)
+                return
+
+    def open_candidate_symbol(self, symbol: str) -> None:
+        self.navigate_to("candidates")
+        page = self._pages.get("candidates")
+        if hasattr(page, "select_symbol"):
+            page.select_symbol(symbol)
+
+    def open_history_symbol(self, symbol: str) -> None:
+        self.navigate_to("history")
+        page = self._pages.get("history")
+        if hasattr(page, "filter_symbol"):
+            page.filter_symbol(symbol)
+
+    def open_command_palette(self) -> None:
+        palette = CommandPalette(self)
+        palette.commandChosen.connect(self._on_palette_command)
+        signals = (self._snapshot or {}).get("signals") if self._snapshot else []
+        palette.exec_palette(signals)
+
+    def _on_palette_command(self, kind: str, payload: str) -> None:
+        if kind == "route":
+            self.navigate_to(payload)
+        elif kind == "symbol":
+            self.open_candidate_symbol(payload)
+        elif kind == "action":
+            if payload == "refresh":
+                self.controller.refresh_all(force=True)
+            elif payload == "toggle_rail":
+                self._on_manual_rail_toggle(not self.rail.is_collapsed())
+            elif payload == "copy_shortlist":
+                self._copy_shortlist_summary()
+
+    def _copy_shortlist_summary(self) -> None:
+        if not self._snapshot:
+            self.show_toast("No snapshot loaded to copy.")
+            return
+        signals = [r for r in (self._snapshot.get("signals") or []) if r.get("candidate_rank")]
+        if not signals:
+            self.show_toast("No ranked shortlist items in the current session.")
+            return
+        lines = [
+            f"Praecursor Shortlist — {self._snapshot.get('price_session', 'Unknown')} -> {self._snapshot.get('target_session', 'Unknown')}"
+        ]
+        for row in signals[:5]:
+            lines.append(
+                f"#{row.get('candidate_rank')} {row.get('symbol')} | Close {row.get('latest_close')} | "
+                f"Target {row.get('next_day_target')} | Stop {row.get('next_day_stop_loss')} | "
+                f"Score {row.get('next_day_score')}"
+            )
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText("\n".join(lines))
+            self.show_toast("Copied verified shortlist summary to clipboard.")
+
+    def _focus_active_search(self) -> None:
+        current = self.stack.currentWidget()
+        if hasattr(current, "focus_search"):
+            current.focus_search()
+
+    def _handle_escape(self) -> None:
+        current = self.stack.currentWidget()
+        if hasattr(current, "handle_escape") and current.handle_escape():
+            return
+        if self.toast_banner.isVisible():
+            self.toast_banner.hide()
+
+    def _on_manual_rail_toggle(self, collapsed: bool) -> None:
+        self._manual_rail_override = collapsed
+        self.settings.rail_collapsed = collapsed
+        self.rail.set_collapsed(collapsed)
+
+    def _on_candidate_splitter_moved(self, sizes: list[int]) -> None:
+        if len(sizes) >= 2:
+            self.settings.candidate_splitter_sizes = [int(sizes[0]), int(sizes[1])]
+
+    def _on_workspace_loaded(self, snapshot: dict[str, Any]) -> None:
+        self._snapshot = snapshot
+        self.session_strip.update_from_snapshot(snapshot)
+        for page in self._pages.values():
+            if hasattr(page, "update_snapshot"):
+                page.update_snapshot(snapshot)
+        source_mode = snapshot.get("source_mode") or "Loaded"
+        count = len(snapshot.get("signals") or [])
+        self._status_left.setText(f"{source_mode} · {count} tracked signals")
+
+    def _on_news_loaded(self, news: dict[str, Any]) -> None:
+        self._news = news
+        for page in self._pages.values():
+            if hasattr(page, "update_news"):
+                page.update_news(news)
+
+    def _on_operations_loaded(self, ops: dict[str, Any]) -> None:
+        self._operations = ops
+        page = self._pages.get("operations")
+        if page and hasattr(page, "update_operations"):
+            page.update_operations(ops)
+
+    def _on_refresh_state(self, busy: bool, text: str) -> None:
+        self.refresh_btn.setEnabled(not busy)
+        self._status_left.setText(text if busy else self._status_left.text())
+
+    def _on_refresh_error(self, kind: str, error_text: str) -> None:
+        self.show_toast(f"Refresh note ({kind}): {error_text}", duration_ms=6000)
+
+    def _apply_live_settings(self, updated: DesktopSettings) -> None:
+        self.settings = updated
+        app = QApplication.instance()
+        if app is not None:
+            apply_theme(
+                app,
+                density_name=updated.density,
+                text_scale=updated.text_scale,
+                touch_friendly=updated.touch_friendly,
+            )
+        self.rail.set_touch_friendly(updated.touch_friendly)
+        self.controller.set_auto_refresh_minutes(updated.auto_refresh_minutes)
+        cand = self._pages.get("candidates")
+        if cand and hasattr(cand, "apply_settings"):
+            cand.apply_settings(updated)
+        save_settings(updated)
+        self.show_toast("Appearance and desktop settings saved.")
+
+    def _clear_caches(self) -> None:
+        confirm = QMessageBox.question(
+            self,
+            "Clear Local Snapshot & News Caches",
+            "Remove locally cached snapshots and news files? Next sync will reload from cloud release assets.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+        self.controller.clear_caches()
+        self.show_toast("Cleared local caches. Refreshing from cloud...", duration_ms=4000)
+        self.controller.refresh_all(force=True)
+
+    def show_toast(self, message: str, *, duration_ms: int = 4000) -> None:
+        self.toast_label.setText(message)
+        self.toast_banner.show()
+        self._toast_timer.start(duration_ms)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        w = event.size().width()
+        if self._manual_rail_override is None:
+            if w < 1060 and not self.rail.is_collapsed():
+                self.rail.set_collapsed(True)
+            elif w > 1140 and self.rail.is_collapsed():
+                self.rail.set_collapsed(False)
+        else:
+            # Release manual override once width crosses firmly into the opposite zone
+            if self._manual_rail_override is False and w >= 1140:
+                self._manual_rail_override = None
+            elif self._manual_rail_override is True and w < 1060:
+                self._manual_rail_override = None
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            minimized = bool(self.windowState() & Qt.WindowState.WindowMinimized)
+            self.controller.set_window_minimized(minimized)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        geom = self.normalGeometry() if self.isMaximized() else self.geometry()
+        self.settings.window_geometry = {
+            "x": int(geom.x()),
+            "y": int(geom.y()),
+            "width": int(geom.width()),
+            "height": int(geom.height()),
+            "maximized": bool(self.isMaximized()),
+        }
+        self.settings.rail_collapsed = self.rail.is_collapsed()
+        self.settings.last_route = self._current_route
+        try:
+            save_settings(self.settings)
+        except Exception as exc:
+            _LOG.warning("Failed to save settings on close: %s", exc)
+        self.controller.shutdown(timeout_ms=2500)
+        event.accept()

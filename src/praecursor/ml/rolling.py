@@ -1,6 +1,5 @@
 """Expanding-window challenger checks with disjoint tests and maturity purging."""
 import numpy as np
-from sklearn.isotonic import IsotonicRegression
 
 
 def block_mean_interval(values, draws=2000, block=5):
@@ -34,6 +33,7 @@ def rolling_blocks(frame, horizon):
 
 
 def rolling_validation(frame, horizon):
+    from sklearn.isotonic import IsotonicRegression
     from praecursor.ml.validation import fit_challenger, metrics
     try:
         folds = list(rolling_blocks(frame, horizon))

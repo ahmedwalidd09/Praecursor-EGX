@@ -1,0 +1,20 @@
+Praecursor Desktop — Third-Party Software & Open-Source Notices
+================================================================
+
+Praecursor Desktop bundles runtime components subject to the following licenses:
+
+1. Qt for Python (PySide6) / The Qt Company
+   License: GNU Lesser General Public License v3 (LGPLv3)
+   Dynamic shared libraries for Qt6 Core, Gui, Widgets, Network, Svg are distributed
+   unmodified alongside the Praecursor executable in this directory.
+   Users may replace the bundled Qt shared libraries with compatible versions per LGPLv3.
+   Upstream source: https://code.qt.io/cgit/pyside/pyside-setup.git
+
+2. Python Software Foundation Runtime (CPython 3.11)
+   License: PSF License Version 2
+
+3. pandas / numpy / tzdata / beautifulsoup4 / certifi / PyInstaller Bootloader
+   Respectively licensed under BSD-3-Clause, MIT, Public Domain, and GPL-2.0-with-bootloader-exception.
+
+No Chromium / QtWebEngine binaries are bundled in this distribution.
+No user credentials, Telegram tokens, local SQLite databases, or machine license keys are bundled.

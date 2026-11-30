@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "praecursor"
-version = "0.4.0"
+version = "0.5.0"
 description = "Praecursor-EGX Autonomous Trading Strategy scanner (v6.3 Institutional Alpha)"
 requires-python = ">=3.11"
 dependencies = [
@@ -31,9 +31,11 @@ praecursor-reports = "praecursor.cli.reports:main"
 praecursor-backtest = "praecursor.cli.backtest:main"
 praecursor-telegram = "praecursor.cli.telegram:main"
 praecursor-dashboard = "praecursor.cli.dashboard:main"
+praecursor-desktop = "praecursor.cli.desktop:main"
 
 [project.optional-dependencies]
 dashboard = ["fastapi>=0.100", "uvicorn[standard]>=0.20"]
+desktop = ["PySide6-Essentials>=6.7", "pandas>=2.0", "numpy>=1.24", "tzdata>=2024.1", "beautifulsoup4>=4.12"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}

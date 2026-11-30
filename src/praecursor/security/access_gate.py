@@ -53,12 +53,13 @@ def get_short_node_id() -> str:
     return f"NODE-{digest}"
 
 
-def is_machine_whitelisted() -> bool:
+def is_machine_whitelisted(license_path: Path | None = None) -> bool:
     """Check if current machine has a valid cryptographic whitelist license."""
-    if not WHITELIST_FILE.exists():
+    target = Path(license_path) if license_path is not None else WHITELIST_FILE
+    if not target.exists():
         return False
     try:
-        content = WHITELIST_FILE.read_text(encoding="utf-8").strip()
+        content = target.read_text(encoding="utf-8").strip()
         data = json.loads(content)
         stored_signature = data.get("signature", "")
         fp = get_machine_fingerprint()
@@ -68,8 +69,9 @@ def is_machine_whitelisted() -> bool:
         return False
 
 
-def whitelist_current_machine(approved_pin: str = "") -> bool:
+def whitelist_current_machine(approved_pin: str = "", license_path: Path | None = None) -> bool:
     """Permanently whitelist this machine by generating a signed license file."""
+    target = Path(license_path) if license_path is not None else WHITELIST_FILE
     try:
         fp = get_machine_fingerprint()
         signature = hmac.new(SECRET_SALT, fp.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -79,8 +81,8 @@ def whitelist_current_machine(approved_pin: str = "") -> bool:
             "pin": approved_pin,
             "whitelisted_at": datetime.now(timezone.utc).isoformat(),
         }
-        WHITELIST_FILE.parent.mkdir(parents=True, exist_ok=True)
-        WHITELIST_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, indent=2), encoding="utf-8")
         return True
     except Exception as e:
         logger.warning(f"Failed to write whitelist license: {e}")
@@ -159,6 +161,7 @@ def check_telegram_approval(
     entered_pin: str = "",
     bot_token: str | None = None,
     chat_id: str | None = None,
+    license_path: Path | None = None,
 ) -> tuple[bool, str]:
     """
     Poll recent Telegram updates from the authorized chat_id for approval of this Node ID.
@@ -199,13 +202,13 @@ def check_telegram_approval(
                     if target_node == node_id:
                         if entered_pin:
                             if entered_pin.strip() == target_pin:
-                                whitelist_current_machine(entered_pin.strip())
+                                whitelist_current_machine(entered_pin.strip(), license_path=license_path)
                                 return True, "PIN verified! Terminal whitelisted permanently."
                             else:
                                 return False, "Entered PIN does not match admin's approved code."
                         else:
                             # Auto-approval without retyping
-                            whitelist_current_machine(target_pin)
+                            whitelist_current_machine(target_pin, license_path=license_path)
                             return True, f"Admin approved code {target_pin}! Terminal whitelisted permanently."
 
             if entered_pin:

@@ -14,7 +14,8 @@ from urllib.request import Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 from praecursor.analysis.published_history import original_predictions
-from praecursor.core.sessions import completed_session
+from praecursor.core.sessions import completed_session, is_session
+from praecursor.data.canonical import select_candle
 from praecursor.reporting.overview import overview
 from praecursor.reporting.snapshot_transport import GitHubAssetRedirect, open_with_retry
 
@@ -29,6 +30,8 @@ UNCOMPRESSED_BYTES = 384 * 1024 * 1024
 MAX_BYTES = 4_000_000
 MAX_SIGNALS = 500
 MAX_HISTORY = 1500
+MAX_CHART_SYMBOLS = 40
+MAX_CHART_BARS = 120
 CHECK_INTERVAL = 300
 RETRY_INTERVAL = 60
 VERSION = 1
@@ -122,6 +125,57 @@ def _open_readonly_snapshot(database):
     return conn
 
 
+def chart_series(conn, symbols, cutoff, max_bars=MAX_CHART_BARS):
+    """Extract bounded canonical daily OHLCV bars for inspected/shortlisted symbols."""
+    ordered = []
+    seen = set()
+    for sym in symbols:
+        if isinstance(sym, str) and sym and sym not in seen:
+            seen.add(sym)
+            ordered.append(sym)
+        if len(ordered) >= MAX_CHART_SYMBOLS:
+            break
+    if not ordered or not cutoff:
+        return {}
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "source_prices" not in tables:
+        return {}
+    conn.row_factory = sqlite3.Row
+    start = (date.fromisoformat(cutoff) - timedelta(days=260)).isoformat()
+    placeholders = ",".join("?" for _ in ordered)
+    rows = conn.execute(
+        f"""SELECT ticker, trade_date, source, open, high, low, close, volume, confidence, collected_at
+            FROM source_prices
+            WHERE ticker IN ({placeholders}) AND date(trade_date) BETWEEN ? AND ?
+            ORDER BY ticker, trade_date, source""",
+        (*ordered, start, cutoff),
+    ).fetchall()
+    grouped = {}
+    for row in rows:
+        day = str(row["trade_date"])[:10]
+        grouped.setdefault(row["ticker"], {}).setdefault(day, []).append(row)
+    series = {}
+    for sym in ordered:
+        days = grouped.get(sym, {})
+        bars = []
+        for day in sorted(days):
+            try:
+                d = date.fromisoformat(day)
+            except ValueError:
+                continue
+            if not is_session(d):
+                continue
+            candle = select_candle(days[day])
+            if candle is not None:
+                bars.append([
+                    candle.session, candle.open, candle.high, candle.low,
+                    candle.close, candle.volume, candle.agreeing_sources,
+                ])
+        if bars:
+            series[sym] = bars[-max_bars:]
+    return series
+
+
 def projection(database, validation_dir, as_of, asset_identity, partial_failures=None):
     """Select the same original pre-open run used by the daily briefing."""
     with closing(_open_readonly_snapshot(database)) as conn:
@@ -160,13 +214,21 @@ def projection(database, validation_dir, as_of, asset_identity, partial_failures
         subset(raw_disc, DISCLOSURE_FEED_FIELDS),
         events=[subset(e, DISCLOSURE_EVENT_FIELDS) for e in raw_disc.get("events", [])[:30]],
     )
+    chart_targets = (
+        [r["symbol"] for r in signals if r.get("candidate_rank")]
+        + [o["symbol"] for o in paper.get("orders", []) if o.get("symbol")]
+        + [h["symbol"] for h in raw["history"][:60] if h.get("symbol")]
+        + [r["symbol"] for r in signals[:20]]
+    )
+    with closing(_open_readonly_snapshot(database)) as conn:
+        charts = chart_series(conn, chart_targets, raw.get("price_session") or original["feature_session"])
     scan_time = (original["shortlist"] or {}).get("as_of") or original["generated_at"]
     data = dict(
         scan=dict(run_id=original["run_id"], generated_at=scan_time, error_count=raw["scan"]["error_count"]),
         price_session=raw["price_session"], target_session=original["target_session"],
         signals=signals, history=[subset(row, HISTORY_FIELDS) for row in raw["history"][:MAX_HISTORY]],
         outcomes=subset(raw["outcomes"], ("total", "hits", "target_hit_rate", "executable_trades", "trade_win_rate", "uncertain")),
-        validation=validation, paper=paper, disclosures=disclosures,
+        validation=validation, paper=paper, disclosures=disclosures, charts=charts,
         research=dict(
             updated_at=research.get("updated_at"),
             performance=subset(research.get("performance", {}), PERFORMANCE_FIELDS),
@@ -235,6 +297,17 @@ def validate(snapshot, now):
                 or session(row.get("session")) == date.min or not isinstance(row.get("symbol"), str)
                 or type(row.get("candidate_rank")) is not int or row["candidate_rank"] not in range(1, 6)):
             raise ValueError("Invalid workspace history row")
+    charts = data.get("charts")
+    if charts is not None:
+        if not isinstance(charts, dict) or len(charts) > MAX_CHART_SYMBOLS:
+            raise ValueError("Invalid workspace charts")
+        for sym, bars in charts.items():
+            if not isinstance(sym, str) or not isinstance(bars, list) or len(bars) > MAX_CHART_BARS:
+                raise ValueError("Invalid workspace chart series")
+            for bar in bars:
+                if (not isinstance(bar, list) or len(bar) < 6 or session(bar[0]) == date.min
+                        or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in bar[1:6])):
+                    raise ValueError("Invalid workspace chart bar")
     return snapshot
 
 
@@ -426,7 +499,27 @@ class WorkspaceFeed:
             data = overview(local_database) if local_database else overview()
             if not data["signals"]:
                 data["validation"] = {}
+                data["charts"] = {}
                 return dict(data, source_mode="Unavailable", partial_failures=[])
+            if "charts" not in data:
+                from praecursor.storage.database import DATABASE
+
+                db_path = Path(local_database) if local_database else DATABASE
+                charts = {}
+                if db_path.exists():
+                    chart_targets = (
+                        [r["symbol"] for r in data["signals"] if r.get("candidate_rank")]
+                        + [h["symbol"] for h in data.get("history", [])[:60] if h.get("symbol")]
+                        + [r["symbol"] for r in data["signals"][:20]]
+                    )
+                    cutoff = data.get("price_session") or data["signals"][0].get("feature_session")
+                    if cutoff:
+                        try:
+                            with closing(_open_readonly_snapshot(db_path)) as conn:
+                                charts = chart_series(conn, chart_targets, cutoff)
+                        except (OSError, sqlite3.Error, ValueError):
+                            charts = {}
+                data["charts"] = charts
             return dict(data, source_mode="Local data", partial_failures=[])
         data = state["data"]
         expected = completed_session(now).isoformat()

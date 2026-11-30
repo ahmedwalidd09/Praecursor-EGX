@@ -1,0 +1,39 @@
+name: Desktop Verification CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/praecursor/desktop/**"
+      - "src/praecursor/cli/desktop.py"
+      - "src/praecursor/reporting/workspace_snapshot.py"
+      - "src/praecursor/security/access_gate.py"
+      - "tests/desktop/**"
+      - "packaging/desktop/**"
+      - ".github/workflows/desktop_checks.yml"
+  pull_request:
+    paths:
+      - "src/praecursor/desktop/**"
+      - "tests/desktop/**"
+      - "packaging/desktop/**"
+
+jobs:
+  desktop-tests:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PRAECURSOR_ALLOW_MULTI: "1"
+      PRAECURSOR_SKIP_INITIAL_FETCH: "1"
+      PRAECURSOR_BYPASS_GATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install lightweight desktop dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest PySide6-Essentials pandas numpy tzdata beautifulsoup4 certifi
+          python -m pip install --no-deps -e .
+      - name: Run native desktop tests
+        run: pytest tests/desktop -v

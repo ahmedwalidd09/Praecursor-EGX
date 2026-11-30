@@ -104,8 +104,12 @@ reports last 90 days. Recovery from a damaged release asset is a manual restore
 from a successful run's snapshot, avoiding automatic rollback that could discard
 newer predictions.
 
-The local desktop dashboard still uses its local database. Cloud runs publish
-their generated dashboard and reports as Actions artifacts; this workflow does
-not turn the laptop dashboard into a hosted, automatically synchronized service.
+The local desktop dashboard projects a read-only allowlisted research snapshot from
+the existing `db-latest` and `models-latest` release assets (never modifying the
+local SQLite database, never deserializing remote model pickles, and caching the
+validated projection atomically in `data/workspace-cache.json`), with honest fallback
+to cached cloud data, local database data, or an explicit unavailable state. Cloud
+runs still publish generated HTML/CSV artifacts as Actions artifacts, and preview
+or dry-run dispatches do not overwrite production releases.
 
 Detailed implementation phases and remaining evidence gates: [institutional research roadmap](institutional_roadmap.md).

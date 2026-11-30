@@ -21,6 +21,7 @@
 fetch('/api/overview').then(r=>{if(!r.ok)throw new Error();return r.json()}).then(data=>{
   document.getElementById('landing-session').textContent=data.price_session||'No saved scan';
   document.getElementById('landing-symbols').textContent=data.signals.length.toLocaleString('en-GB');
-  document.getElementById('workspace-state').textContent=data.stale?'Saved scan needs refreshing.':'Latest completed session available.';
+  const prefix=data.source_mode?data.source_mode+' · ':'';
+  document.getElementById('workspace-state').textContent=data.source_mode==='Unavailable'?'No saved scan available yet.':prefix+(data.stale?'Waiting for a scan of '+(data.expected_session||'the latest session')+'.':'Latest completed session available.');
 }).catch(()=>{document.getElementById('workspace-state').textContent='Open the dashboard to check saved data.';});
 </script></body></html>

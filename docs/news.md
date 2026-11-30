@@ -8,14 +8,24 @@ timestamp. The dashboard labels those times as source updates.
 
 The GitHub Actions News workflow runs daily at 06:20, 12:20 and 18:20 UTC,
 subject to runner availability. It collects the official EGX homepage and the
-Arab Finance Macroeconomy and Finance and Banking RSS feeds. It publishes a
-separate rolling `news.json` release asset of up to 300 links from the last
-30 days. The cloud payload contains official notice titles, explicitly
-identified symbols, dates, source health, and publisher links with derived
-topics. The dashboard reads matching RSS headlines locally under Arab Finance's
-personal-use terms. When the headlines leave the RSS window, a topic and
-article link remain. The CBE page rejected the automated request during source
-verification, so central-bank coverage comes through the enabled feeds.
+Arab Finance Macroeconomy and Finance and Banking RSS feeds (representing **two**
+source organizations: Egyptian Exchange for official notices and Arab Finance for
+editorial news). It publishes a separate rolling `news.json` release asset of up
+to 300 links from the last 30 days. The cloud payload contains official notice
+titles, deterministic factual summaries/excerpts grounded in official disclosure
+fields and bodies (`extracted_facts` / `official_excerpt`), explicitly identified
+symbols, dates, source health, and publisher links with derived topics.
+
+Under Arab Finance's Terms and Conditions ("This service is for personal use only.
+It is strictly prohibited to circulate or reproduce all or part of the content"),
+Arab Finance headlines are not stored in the public cloud release; instead, the
+local dashboard reads matching RSS headlines locally on your device and retains
+them in a bounded personal cache (`data/news-local-headlines.json`) alongside the
+cloud index. Because the Arab Finance RSS `<description>` mirrors the headline,
+editorial items display their personal-use headline (or cloud topic link once out
+of local cache) with a direct link to the original article. The CBE page rejected
+automated requests during source verification, so central-bank coverage comes
+through the enabled feeds.
 [EGX](https://beta.egx.com.eg/en) · [Arab Finance RSS](https://www.arabfinance.com/en/RSS/RSSList) · [Publisher terms](https://www.arabfinance.com/en/home/terms)
 
 The local dashboard checks for a newly published index at most once per five

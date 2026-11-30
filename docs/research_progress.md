@@ -270,3 +270,37 @@ passed 45 tests.
 Stage one deployed in `a68a2ed`. The stage-two focused checks passed 60 tests,
 including clamp boundaries, invalid inputs, chart and Telegram parity, and
 legacy reconstruction.
+
+## November 30, 2026 operational & engineering checkpoint
+
+- **Cloud state verified (`77b59ac`)**: CI passed (`43807231003`, `43806585507`), and
+  scheduled `Official disclosures` (`46319013732`), `Outcome learning` (`46321514981`),
+  `Praecursor News` (`46328166510`), `Daily scanner` (`46330062249`), and
+  `Automation Watchdog` (`46343875906`) all succeeded on November 29–30.
+  `db-latest` (`2026-11-30T00:40:11Z`) holds `run_id=63`, `price_session=2026-11-29`,
+  `target_session=2026-11-30`, `verified_through=2026-11-29`, 202 signals, 113 history
+  rows, 30 disclosure events, 5 paper orders (`Paused: prior paper positions remain unresolved`).
+  `models-latest` (`2026-11-29T23:11:30Z`) reports `insufficient_history` (`13` next-day,
+  `14` swing labelled sessions vs. 40 required).
+- **Cloud workspace synchronization**: Hardened `snapshot_transport.py`, `overview.py`,
+  and `workspace_snapshot.py` (tracking both `db-latest` and `models-latest` with SHA-256
+  digests, ZIP member path/size checks, read-only `immutable=1` + `PRAGMA trusted_schema=OFF`
+  + required-table schema checks, retry/backoff, non-mixing partial failures, atomic cache,
+  and dry-run release protection in `daily_scan.yml`). Projected cache size is ~538 KB.
+- **News summaries & local retention**: `collectors/news.py` now generates deterministic
+  factual summaries/excerpts (`extracted_facts`, `official_excerpt`, `summary_ar`) from
+  official EGX disclosures while keeping Arab Finance headlines strictly local under their
+  personal-use Terms (`news-local-headlines.json`). Active organization count reports
+  2 organizations (Egyptian Exchange + Arab Finance), never 3.
+- **Indicator inventory & dead-code cleanup**: Removed zero-reference `position_sizing.py`
+  and `regime.py`. Renamed misleading daily-OHLCV presentation labels (`Order Flow` →
+  `Close-Range Volume Proxy`, `Liq Vacuum` → `Overhead Range Proxy`, `Distribution` →
+  `Volume/Progress Proxy`, `VSA Absorption` → `Volume Absorption Proxy`) while preserving
+  all serialized keys. Added `indicator_study.py` (4 predeclared policies, maturity-purged
+  splits); on live `db-latest`, only 3 completely mature eligible sessions exist across
+  15 eligible sessions (`< 40` required), so active weights remain unchanged (`insufficient_history`).
+- **Evidence maturity & UI clarity**: Updated `home.html`, `dashboard.js`, `landing.html`,
+  and `news.js` to display rank vs. paper eligibility, setup score vs. unvalidated probability,
+  active vs. shadow plans, `Unknown` when 0 resolved signals exist, and adaptive/disclosure/filter
+  gate maturity counts (`12/11/1` 1d adaptive, `12/0/12` 20d adaptive, `9/4/3` disclosure pairs,
+  `13/8` of `60` `liquidity_1m_v1` filter sessions). Detailed ledger: [antigravity_progress.md](antigravity_progress.md).

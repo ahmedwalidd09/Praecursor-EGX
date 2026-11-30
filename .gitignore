@@ -41,3 +41,7 @@ data/research_checkpoints/
 data/published_samples.csv
 data/model-state.zip
 data/news-cache.json
+data/news-local-headlines.json
+
+data/workspace.key
+data/workspace-cache.json

@@ -416,9 +416,9 @@ class OpportunityScorer:
     def _score_vsa_absorption(self, vsa_absorption: float) -> ScoreComponent:
         max_score = 5.0
         if self._missing(vsa_absorption) or vsa_absorption <= 0:
-            return ScoreComponent("VSA Absorption", 0.0, max_score, "No supply absorption detected.")
+            return ScoreComponent("Volume Absorption Proxy", 0.0, max_score, "No daily volume/range compression signal.")
         pts = round(min(max_score, (vsa_absorption / 100.0) * max_score), 2)
-        return ScoreComponent("VSA Absorption", pts, max_score, f"Volume/range absorption proxy: {vsa_absorption:.1f}%.")
+        return ScoreComponent("Volume Absorption Proxy", pts, max_score, f"Daily volume/range compression proxy: {vsa_absorption:.1f}%.")
 
     def _score_sector_spillover(self, sector_spillover: float) -> ScoreComponent:
         max_score = 5.0
@@ -778,7 +778,7 @@ class OpportunityScorer:
         return ScoreComponent("Vol Spike", 0.0, max_score, "No Volume Spike.")
 
     def _score_block_trade(self, block_trade: float) -> ScoreComponent:
-        """Batch 2 Upgrade #2: Institutional absorption reward."""
+        """Daily volume/range proxy (actual block trades and trader identity unobserved)."""
         max_score = 5.0
         if self._missing(block_trade): return ScoreComponent("Volume/Range Proxy", 0.0, max_score, "Unavailable.")
         if block_trade == 1.0:
@@ -786,22 +786,22 @@ class OpportunityScorer:
         return ScoreComponent("Volume/Range Proxy", 0.0, max_score, "No recent daily volume/range proxy signal.")
 
     def _score_distribution_exhaustion(self, distribution: float) -> ScoreComponent:
-        """Batch 2 Upgrade #5: Distribution Exhaustion penalty."""
+        """Daily high-volume narrow-progress proxy."""
         max_score = 0.0 # This is a penalty component, doesn't add to max
-        if self._missing(distribution): return ScoreComponent("Distribution", 0.0, max_score, "Unavailable.")
+        if self._missing(distribution): return ScoreComponent("Volume/Progress Proxy", 0.0, max_score, "Unavailable.")
         if distribution == 1.0:
-            return ScoreComponent("Distribution", -15.0, max_score, "Distribution Exhaustion detected: Massive volume turnover without price progress. High risk of dump.")
-        return ScoreComponent("Distribution", 0.0, max_score, "No distribution exhaustion.")
+            return ScoreComponent("Volume/Progress Proxy", -15.0, max_score, "High-volume narrow-progress proxy: large daily turnover relative to price change (daily OHLCV only).")
+        return ScoreComponent("Volume/Progress Proxy", 0.0, max_score, "Normal volume-to-price progress.")
 
     def _score_order_flow_imbalance(self, order_flow: float) -> ScoreComponent:
-        """Batch 2 Upgrade #9: Order Flow Imbalance."""
+        """Daily close-location volume proxy (order book and actual order flow unobserved)."""
         max_score = 3.0
-        if self._missing(order_flow): return ScoreComponent("Order Flow", 0.0, max_score, "Unavailable.")
+        if self._missing(order_flow): return ScoreComponent("Close-Range Volume Proxy", 0.0, max_score, "Unavailable.")
         if order_flow > 1.5:
-            return ScoreComponent("Order Flow", max_score, max_score, f"Strong buying pressure into the close ({order_flow:.1f}x average volume).")
+            return ScoreComponent("Close-Range Volume Proxy", max_score, max_score, f"High close-location volume proxy ({order_flow:.1f}x; actual order flow unobserved).")
         if order_flow < -1.5:
-            return ScoreComponent("Order Flow", -2.0, max_score, f"Heavy distribution into the close ({order_flow:.1f}x average volume).")
-        return ScoreComponent("Order Flow", 0.0, max_score, f"Neutral order flow ({order_flow:.1f}x).")
+            return ScoreComponent("Close-Range Volume Proxy", -2.0, max_score, f"Low close-location volume proxy ({order_flow:.1f}x; actual order flow unobserved).")
+        return ScoreComponent("Close-Range Volume Proxy", 0.0, max_score, f"Neutral close-location volume proxy ({order_flow:.1f}x).")
 
     def _score_mtf_trend(self, mtf_trend: float) -> ScoreComponent:
         max_score = 3.0
@@ -874,10 +874,10 @@ class OpportunityScorer:
 
     def _score_liquidity_vacuum(self, lv_score: float) -> ScoreComponent:
         max_score = 5.0
-        if self._missing(lv_score): return ScoreComponent("Liq Vacuum", 0.0, max_score, "Unavailable.")
-        if lv_score >= 0.8: return ScoreComponent("Liq Vacuum", max_score, max_score, "Massive liquidity vacuum above price.")
-        if lv_score >= 0.5: return ScoreComponent("Liq Vacuum", 3.0, max_score, "Moderate liquidity vacuum above.")
-        return ScoreComponent("Liq Vacuum", 0.0, max_score, "No significant liquidity vacuum.")
+        if self._missing(lv_score): return ScoreComponent("Overhead Range Proxy", 0.0, max_score, "Unavailable.")
+        if lv_score >= 0.8: return ScoreComponent("Overhead Range Proxy", max_score, max_score, "Low historical volume above close (order book depth unobserved).")
+        if lv_score >= 0.5: return ScoreComponent("Overhead Range Proxy", 3.0, max_score, "Moderate historical volume above close.")
+        return ScoreComponent("Overhead Range Proxy", 0.0, max_score, "Normal overhead volume-price profile.")
 
     def _score_ath(self, distance_to_ath: float, new_ath: float) -> ScoreComponent:
         max_score = 10.0

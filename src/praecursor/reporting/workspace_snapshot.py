@@ -1,0 +1,443 @@
+"""Bounded, local projection of existing cloud research for the local dashboard."""
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+import gzip
+from hashlib import file_digest
+import json
+import math
+from pathlib import Path, PurePosixPath
+import sqlite3
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Lock
+from time import monotonic
+from urllib.request import Request, build_opener
+from zipfile import BadZipFile, ZipFile
+
+from praecursor.analysis.published_history import original_predictions
+from praecursor.core.sessions import completed_session
+from praecursor.reporting.overview import overview
+from praecursor.reporting.snapshot_transport import GitHubAssetRedirect, open_with_retry
+
+REPO = "ahmedwalidd09/Praecursor-EGX"
+RELEASE_ROOT = f"https://github.com/{REPO}/releases/download"
+DATABASE_ASSET = f"{RELEASE_ROOT}/db-latest/praecursor.db.gz"
+VALIDATION_ASSET = f"{RELEASE_ROOT}/models-latest/model-state.zip"
+DATABASE_BYTES = 96 * 1024 * 1024
+VALIDATION_ASSET_BYTES = 48 * 1024 * 1024
+REPORT_MEMBER_BYTES = 256 * 1024
+UNCOMPRESSED_BYTES = 384 * 1024 * 1024
+MAX_BYTES = 4_000_000
+MAX_SIGNALS = 500
+MAX_HISTORY = 1500
+CHECK_INTERVAL = 300
+RETRY_INTERVAL = 60
+VERSION = 1
+REQUIRED_TABLES = frozenset({"source_prices", "scanner_runs", "scanner_signals"})
+REQUIRED_DATA_KEYS = frozenset({
+    "scan", "price_session", "target_session", "signals", "history", "outcomes", "validation", "research",
+})
+
+SIGNAL_FIELDS = (
+    "symbol", "company", "latest_close", "feature_session", "feature_version", "legacy",
+    "opportunity_score", "candidate_rank", "selection_reasons", "source_status", "data_quality_score",
+    "consensus_confidence", "next_day_score", "next_day_label", "next_day_target", "next_day_stop_loss",
+    "next_day_probability", "next_day_reasons", "swing_score", "swing_label", "swing_target", "swing_stop_loss",
+    "swing_probability", "model_version", "swing_model_version", "adaptive_levels",
+)
+PLAN_FIELDS = ("policy", "horizon_sessions", "status", "atr14", "target_reason", "stop_reason",
+               "gross_reward_risk", "net_reward_risk", "scenario_cost_bps")
+SHORTLIST_FIELDS = ("policy", "as_of", "status", "currency", "exclusion")
+HISTORY_FIELDS = (
+    "symbol", "company", "session", "published_at", "candidate_rank", "reference", "target",
+    "actual_high", "actual_close", "close_change_pct", "status", "trade_category", "net_return_pct",
+    "outcome_status", "quote_currency", "session_confirmed",
+)
+PERFORMANCE_FIELDS = (
+    "status", "sessions", "selections", "mean_net_return_pct", "universe_mean_net_return_pct",
+    "stressed_net_return_pct", "excess_95pct_interval", "selection_policy", "by_selection_policy",
+    "basis", "cost_scenario", "limitations",
+)
+DISCLOSURE_STUDY_FIELDS = (
+    "version", "sessions", "pairs", "resolved", "unresolved", "coverage",
+    "eligible_symbol_sessions", "observed_issuer_sessions", "mean_excess_pct",
+    "stressed_excess_pct", "interval_95", "minimum_pairs", "interpretation",
+)
+VALIDATION_FIELDS = (
+    "status", "promoted", "reason", "horizon", "test_start", "test_end",
+    "promotion_reasons", "data_cutoff", "input_fingerprint",
+)
+METRICS_FIELDS = (
+    "precision_at_5", "sessions", "selected", "resolved_selected", "session_coverage",
+    "execution_coverage", "unresolved_selected", "net_expectancy_pct",
+)
+PAPER_FIELDS = (
+    "status", "session", "sessions", "pending_sessions", "trades", "equity",
+    "net_return_pct", "max_drawdown_pct", "expectancy_egp", "win_rate",
+    "policy_hash", "basis",
+)
+PAPER_ORDER_FIELDS = (
+    "session", "symbol", "candidate_rank", "sector", "quantity", "reference",
+    "target", "stop", "avg_turnover", "decision", "reasons", "outcome",
+)
+DISCLOSURE_FEED_FIELDS = ("feed", "checked_at", "last_success_at", "status", "message", "record_count")
+DISCLOSURE_EVENT_FIELDS = (
+    "event_id", "symbol", "isin", "published_at", "first_seen_at", "known_at",
+    "event_type", "title", "title_ar", "source_url", "facts",
+)
+
+
+def subset(row, keys):
+    return {key: row[key] for key in keys if key in row}
+
+
+def stamp(value):
+    result = datetime.fromisoformat(value)
+    if result.tzinfo is None:
+        raise ValueError("Workspace timestamp needs a timezone")
+    return result
+
+
+def session(value):
+    if not value:
+        return date.min
+    result = date.fromisoformat(value)
+    if value != result.isoformat():
+        raise ValueError("Workspace session needs ISO date format")
+    return result
+
+
+def _finite_tree(value):
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _finite_tree(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_finite_tree(v) for v in value)
+    return True
+
+
+def _open_readonly_snapshot(database):
+    conn = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    conn.execute("PRAGMA trusted_schema=OFF")
+    return conn
+
+
+def projection(database, validation_dir, as_of, asset_identity, partial_failures=None):
+    """Select the same original pre-open run used by the daily briefing."""
+    with closing(_open_readonly_snapshot(database)) as conn:
+        rows = [r for r in original_predictions(conn) if r["feature_session"]]
+        original = max(rows, key=lambda row: row["target_session"], default=None)
+        if original is None:
+            raise ValueError("No original saved scan for the workspace")
+        outcome_exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='verified_outcomes'").fetchone()
+        verified = conn.execute("SELECT max(resolved_session) FROM verified_outcomes").fetchone()[0] if outcome_exists else None
+    raw = overview(database, run_id=original["run_id"], validation_dir=validation_dir, include_private=True)
+    signals = [dict(subset(r, SIGNAL_FIELDS),
+                    shortlist=subset(r["shortlist"], SHORTLIST_FIELDS) if r["shortlist"] else None,
+                    plans={h: subset(plan, PLAN_FIELDS) for h, plan in r["plans"].items() if plan})
+               for r in raw["signals"] if r["feature_session"] == original["feature_session"]]
+    signals.sort(key=lambda r: (r.get("candidate_rank") is None, r.get("candidate_rank") or 0,
+                                -r["next_day_score"], r["symbol"]))
+    plan_versions = {}
+    for row in signals:
+        for horizon, plan in row["plans"].items():
+            if plan.get("policy") and horizon not in plan_versions:
+                plan_versions[horizon] = plan["policy"]
+    research = raw["research"]
+    validation = {
+        horizon: dict(subset(v, VALIDATION_FIELDS), metrics=subset(v["metrics"], METRICS_FIELDS))
+        if isinstance(v.get("metrics"), dict) else subset(v, VALIDATION_FIELDS)
+        for horizon, v in raw["validation"].items()
+    }
+    raw_paper = raw.get("paper") or {}
+    paper = dict(
+        subset(raw_paper, PAPER_FIELDS),
+        orders=[subset(o, PAPER_ORDER_FIELDS) for o in raw_paper.get("orders", [])[:5]],
+        curve=list(raw_paper.get("curve", []))[-180:],
+    )
+    raw_disc = raw.get("disclosures") or {}
+    disclosures = dict(
+        subset(raw_disc, DISCLOSURE_FEED_FIELDS),
+        events=[subset(e, DISCLOSURE_EVENT_FIELDS) for e in raw_disc.get("events", [])[:30]],
+    )
+    scan_time = (original["shortlist"] or {}).get("as_of") or original["generated_at"]
+    data = dict(
+        scan=dict(run_id=original["run_id"], generated_at=scan_time, error_count=raw["scan"]["error_count"]),
+        price_session=raw["price_session"], target_session=original["target_session"],
+        signals=signals, history=[subset(row, HISTORY_FIELDS) for row in raw["history"][:MAX_HISTORY]],
+        outcomes=subset(raw["outcomes"], ("total", "hits", "target_hit_rate", "executable_trades", "trade_win_rate", "uncertain")),
+        validation=validation, paper=paper, disclosures=disclosures,
+        research=dict(
+            updated_at=research.get("updated_at"),
+            performance=subset(research.get("performance", {}), PERFORMANCE_FIELDS),
+            data_health=research.get("data_health", {}),
+            event_cohorts=research.get("event_cohorts", []),
+            disclosure_study=subset(research.get("disclosure_study", {}), DISCLOSURE_STUDY_FIELDS),
+            adaptive_levels=research.get("adaptive_levels", {}),
+            shadow_experiments=research.get("shadow_experiments", []),
+        ),
+    )
+    return dict(version=VERSION, generated_at=as_of.isoformat(), asset_identity=asset_identity,
+                run_id=original["run_id"], feature_session=original["feature_session"],
+                verified_through=verified, verification_updated_at=research.get("updated_at"),
+                selection_policy=(original["shortlist"] or {}).get("policy", "legacy-raw-units"),
+                plan_versions=plan_versions, partial_failures=list(partial_failures or ()), data=data)
+
+
+def validate(snapshot, now):
+    if not isinstance(snapshot, dict) or snapshot.get("version") != VERSION:
+        raise ValueError("Unrecognized workspace snapshot")
+    if not isinstance(snapshot.get("asset_identity"), str):
+        raise ValueError("Invalid workspace asset identity")
+    if not _finite_tree(snapshot):
+        raise ValueError("Non-finite number in workspace snapshot")
+    generated = stamp(snapshot["generated_at"])
+    feature = session(snapshot["feature_session"])
+    verified = session(snapshot["verified_through"])
+    data = snapshot["data"]
+    if (not isinstance(data, dict) or not REQUIRED_DATA_KEYS.issubset(data)
+            or generated > now + timedelta(minutes=5)):
+        raise ValueError("Invalid workspace snapshot")
+    published = stamp(data["scan"]["generated_at"])
+    if (published > generated or feature == date.min or session(data["target_session"]) <= feature
+            or session(data["price_session"]) < feature or verified > session(data["price_session"])):
+        raise ValueError("Inconsistent workspace dates")
+    if snapshot.get("verification_updated_at") and stamp(snapshot["verification_updated_at"]) > generated:
+        raise ValueError("Inconsistent verification time")
+    partial = snapshot.get("partial_failures")
+    if partial is not None and (not isinstance(partial, list) or not all(isinstance(p, str) for p in partial)):
+        raise ValueError("Invalid partial failure metadata")
+    signals, history = data["signals"], data["history"]
+    if not isinstance(signals, list) or not 1 <= len(signals) <= MAX_SIGNALS or not isinstance(history, list) or len(history) > MAX_HISTORY:
+        raise ValueError("Invalid workspace collection")
+    if any(not isinstance(data[key], dict) for key in ("outcomes", "validation", "research")):
+        raise ValueError("Invalid workspace evidence")
+    seen, ranks = set(), []
+    for row in signals:
+        score = row.get("next_day_score") if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or row.get("feature_session") != feature.isoformat()
+                or not isinstance(row.get("symbol"), str) or not 1 <= len(row["symbol"]) <= 13
+                or row["symbol"] in seen or not isinstance(row.get("company"), str)
+                or not isinstance(row.get("selection_reasons"), list)
+                or not all(isinstance(reason, str) for reason in row["selection_reasons"])
+                or isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)):
+            raise ValueError("Invalid workspace signal")
+        seen.add(row["symbol"])
+        if row.get("candidate_rank") is not None:
+            if type(row["candidate_rank"]) is not int:
+                raise ValueError("Invalid shortlist rank")
+            ranks.append(row["candidate_rank"])
+    if sorted(ranks) != list(range(1, len(ranks) + 1)) or len(ranks) > 5:
+        raise ValueError("Invalid shortlist order")
+    for row in history:
+        if (not isinstance(row, dict) or row.get("status") not in ("hit", "miss", "pending", "unverified")
+                or session(row.get("session")) == date.min or not isinstance(row.get("symbol"), str)
+                or type(row.get("candidate_rank")) is not int or row["candidate_rank"] not in range(1, 6)):
+            raise ValueError("Invalid workspace history row")
+    return snapshot
+
+
+def reject_constant(value):
+    raise ValueError(f"Invalid JSON number {value}")
+
+
+def decode(payload, now):
+    if len(payload) > MAX_BYTES:
+        raise ValueError("Workspace snapshot exceeds limit")
+    return validate(json.loads(payload, parse_constant=reject_constant), now)
+
+
+def copy_bounded(source, destination, limit, deadline):
+    while chunk := source.read(128 * 1024):
+        limit -= len(chunk)
+        if limit < 0 or monotonic() > deadline:
+            raise ValueError("Workspace download exceeded limits")
+        destination.write(chunk)
+
+
+def release_asset(url, path, limit):
+    request = Request(url, headers={"User-Agent": "Praecursor-EGX workspace"})
+    opener = build_opener(GitHubAssetRedirect(url))
+    with open_with_retry(request, opener=opener, timeout=12) as response, path.open("wb") as output:
+        copy_bounded(response, output, limit, monotonic() + 45)
+
+
+def _fetch_release_asset(tag, expected_url, max_bytes):
+    request = Request(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "Praecursor-EGX workspace"})
+    with open_with_retry(request, timeout=10) as response:
+        payload = response.read(128 * 1024 + 1)
+    if len(payload) > 128 * 1024:
+        raise ValueError("Workspace release metadata exceeded limits")
+    asset = next(a for a in json.loads(payload)["assets"] if a["browser_download_url"] == expected_url)
+    if not 0 < asset["size"] <= max_bytes:
+        raise ValueError("Cloud release asset exceeds download limit")
+    return str(asset["id"]), stamp(asset["updated_at"]), asset.get("digest")
+
+
+def asset_metadata():
+    db_id, db_updated, db_digest = _fetch_release_asset("db-latest", DATABASE_ASSET, DATABASE_BYTES)
+    try:
+        m_id, m_updated, m_digest = _fetch_release_asset("models-latest", VALIDATION_ASSET, VALIDATION_ASSET_BYTES)
+        models_part = f"models:{m_id}:{m_updated.isoformat()}"
+        as_of = max(db_updated, m_updated)
+    except (OSError, ValueError, KeyError, StopIteration, json.JSONDecodeError):
+        models_part = "models:unavailable"
+        m_digest = None
+        as_of = db_updated
+    identity = f"db:{db_id}:{db_updated.isoformat()}|{models_part}"
+    return identity, as_of, {"db": db_digest, "models": m_digest}
+
+
+def _verify_digest(path, digest):
+    if not digest:
+        return
+    with path.open("rb") as binary:
+        observed = "sha256:" + file_digest(binary, "sha256").hexdigest()
+    if observed != digest:
+        raise ValueError("Cloud release digest does not match metadata")
+
+
+def _safe_zip_member(archive, member):
+    if member not in archive.namelist():
+        return None
+    info = archive.getinfo(member)
+    posix = PurePosixPath(info.filename)
+    if info.is_dir() or posix.is_absolute() or ".." in posix.parts or "\\" in info.filename:
+        raise ValueError("Unsafe archive member path")
+    if info.file_size > REPORT_MEMBER_BYTES:
+        raise ValueError("Validation report exceeds size limit")
+    with archive.open(info) as report:
+        raw = report.read(REPORT_MEMBER_BYTES + 1)
+    if len(raw) > REPORT_MEMBER_BYTES:
+        raise ValueError("Validation report exceeded read limit")
+    return raw
+
+
+def cloud_projection(as_of, identity, digest, previous=None):
+    db_digest = digest.get("db") if isinstance(digest, dict) else digest
+    models_digest = digest.get("models") if isinstance(digest, dict) else None
+    partial_failures = []
+    with TemporaryDirectory(prefix="praecursor-view-", ignore_cleanup_errors=True) as directory:
+        path = Path(directory)
+        compressed, database = path / "source.gz", path / "snapshot.db"
+        release_asset(DATABASE_ASSET, compressed, DATABASE_BYTES)
+        _verify_digest(compressed, db_digest)
+        with gzip.open(compressed, "rb") as packed, database.open("wb") as restored:
+            copy_bounded(packed, restored, UNCOMPRESSED_BYTES, monotonic() + 30)
+        with closing(_open_readonly_snapshot(database)) as conn:
+            if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise ValueError("Cloud database did not pass integrity check")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not REQUIRED_TABLES.issubset(tables):
+                raise ValueError("Cloud database missing required schema tables")
+        try:
+            bundle = path / "models.zip"
+            release_asset(VALIDATION_ASSET, bundle, VALIDATION_ASSET_BYTES)
+            _verify_digest(bundle, models_digest)
+            with ZipFile(bundle) as archive:
+                for info in archive.infolist():
+                    posix = PurePosixPath(info.filename)
+                    if posix.is_absolute() or ".." in posix.parts or "\\" in info.filename:
+                        raise ValueError("Unsafe archive member path")
+                for horizon in ("next_day", "swing"):
+                    raw = _safe_zip_member(archive, f"{horizon}/report.json")
+                    if raw is None:
+                        continue
+                    candidate = json.loads(raw, parse_constant=reject_constant)
+                    if not isinstance(candidate, dict):
+                        raise ValueError("Validation report must be a JSON object")
+                    (path / f"{horizon}_validation.json").write_bytes(raw)
+        except (OSError, ValueError, BadZipFile, json.JSONDecodeError):
+            partial_failures.append("Model validation metadata unavailable")
+        return projection(database, path, as_of, identity, partial_failures=partial_failures)
+
+
+def atomic_write(path, token):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(token)
+            out.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def advances(state, previous):
+    if previous is None:
+        return True
+    if any(session(state[key]) < session(previous[key]) for key in ("feature_session", "verified_through")):
+        return False
+    if stamp(state["data"]["scan"]["generated_at"]) < stamp(previous["data"]["scan"]["generated_at"]):
+        return False
+    if session(state["data"]["price_session"]) < session(previous["data"]["price_session"]):
+        return False
+    prev_ver = previous.get("verification_updated_at")
+    curr_ver = state.get("verification_updated_at")
+    if prev_ver and curr_ver and stamp(curr_ver) < stamp(prev_ver):
+        return False
+    return stamp(state["generated_at"]) >= stamp(previous["generated_at"])
+
+
+class WorkspaceFeed:
+    def __init__(self, cache_path):
+        self.cache_path = Path(cache_path)
+        self.lock = Lock()
+        self.state = None
+        self.cached = False
+        self.next_check = 0
+
+    def _refresh(self, now):
+        self.cached = True
+        if self.state is None and self.cache_path.is_file():
+            try:
+                with self.cache_path.open("rb") as saved:
+                    self.state = decode(saved.read(MAX_BYTES + 1), now)
+            except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+                pass
+        try:
+            identity, as_of, digest = asset_metadata()
+            if self.state is None or identity != self.state["asset_identity"]:
+                state = validate(cloud_projection(as_of, identity, digest, self.state), now)
+                if not advances(state, self.state):
+                    self.cached = False
+                    return True
+                payload = json.dumps(state, ensure_ascii=False, allow_nan=False).encode()
+                if len(payload) > MAX_BYTES:
+                    raise ValueError("Projected workspace exceeds cache limit")
+                atomic_write(self.cache_path, payload)
+                self.state = state
+            self.cached = False
+            return True
+        except (OSError, EOFError, sqlite3.Error, KeyError, TypeError, ValueError, StopIteration, json.JSONDecodeError):
+            return False
+
+    def read(self, local_database=None):
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            if monotonic() >= self.next_check:
+                ok = self._refresh(now)
+                self.next_check = monotonic() + (CHECK_INTERVAL if ok else RETRY_INTERVAL)
+            state = self.state
+            cached = self.cached
+        if state is None:
+            data = overview(local_database) if local_database else overview()
+            if not data["signals"]:
+                data["validation"] = {}
+                return dict(data, source_mode="Unavailable", partial_failures=[])
+            return dict(data, source_mode="Local data", partial_failures=[])
+        data = state["data"]
+        expected = completed_session(now).isoformat()
+        stale = state["feature_session"] != expected or (data.get("price_session") or "") < expected
+        return dict(data, expected_session=expected,
+                    source_mode="Cached cloud snapshot" if cached else "Cloud snapshot",
+                    snapshot_at=state["generated_at"], run_id=state.get("run_id"),
+                    feature_session=state["feature_session"],
+                    verified_through=state["verified_through"],
+                    verification_updated_at=state["verification_updated_at"],
+                    selection_policy=state["selection_policy"],
+                    plan_versions=state.get("plan_versions", {}),
+                    partial_failures=state.get("partial_failures", []),
+                    stale=stale)

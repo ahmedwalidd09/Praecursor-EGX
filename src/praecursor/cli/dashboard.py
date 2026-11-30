@@ -28,6 +28,7 @@ from praecursor.core.settings import ScannerSettings
 from praecursor.data.symbol_mapper import SymbolMapper
 from praecursor.reporting.dashboard import DEFAULT_DASHBOARD_REPORT
 from praecursor.reporting.news import NewsFeed
+from praecursor.reporting.workspace_snapshot import WorkspaceFeed
 from praecursor.security.access_gate import (
     check_telegram_approval,
     get_short_node_id,
@@ -42,6 +43,7 @@ ARCHIVE_DIR = REPORTS_DIR / "archive"
 DATA_DIR = PROJECT_ROOT / "data"
 STATUS_FILE = DATA_DIR / "scan_status.json"
 news_feed = NewsFeed(DATA_DIR / "news-cache.json")
+workspace_feed = WorkspaceFeed(DATA_DIR / "workspace-cache.json")
 
 REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -1661,11 +1663,11 @@ async def health() -> dict:
 
 
 @app.get("/api/overview")
-async def get_overview() -> dict:
+def get_overview(response: Response) -> dict:
     if not is_machine_whitelisted():
         raise HTTPException(403, "This machine has not been authorized")
-    from praecursor.reporting.overview import overview
-    return overview()
+    response.headers["Cache-Control"] = "no-store"
+    return workspace_feed.read()
 
 
 @app.post("/api/train")

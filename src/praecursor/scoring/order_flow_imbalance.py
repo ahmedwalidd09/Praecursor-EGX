@@ -1,11 +1,7 @@
-"""Intraday Order Flow Imbalance Proxy (Batch 2 Upgrade #9).
+"""Daily Close-Range Volume Proxy (actual order book and order flow are unobserved).
 
-Estimates buying vs selling pressure over a short window (e.g. 3 days) by 
-calculating where the close occurred relative to the high-low range, 
-weighted by volume.
-
-Positive values mean strong buying pressure into the close.
-Negative values mean heavy distribution into the close.
+Weighted close location within the daily high-low range over a short window,
+normalized by recent daily volume.
 """
 
 from praecursor.core.stock import Stock

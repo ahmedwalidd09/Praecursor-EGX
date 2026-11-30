@@ -23,7 +23,23 @@ function renderResearch(){
   if(!Object.keys(health).length)$('data-health').append(el('dd','No data audit snapshot yet.'));
   $('event-cohorts').replaceChildren();for(const c of r.event_cohorts||[])$('event-cohorts').append(el('p',c.event_type.replaceAll('_',' ')+' · '+c.selections+' selections / '+c.sessions+' sessions · '+number(c.mean_net_return_pct)+'% scenario mean. '+c.status));
   if(!(r.event_cohorts||[]).length)$('event-cohorts').append(el('p','No outcomes linked to announcements known before publication yet. Backfilled news does not count.'));
-  if(r.disclosure_study){const s=r.disclosure_study;$('event-cohorts').append(el('p','Prospective disclosure study · '+s.resolved+' / '+s.pairs+' matched pairs resolved · partial homepage coverage.'));}
+  if(r.disclosure_study){const s=r.disclosure_study;$('event-cohorts').append(el('p','Prospective disclosure study · '+(s.resolved||0)+' / '+(s.pairs||0)+' matched pairs resolved ('+(s.unresolved||0)+' unresolved across '+(s.sessions||0)+' sessions; minimum '+(s.minimum_pairs||60)+' pairs; partial homepage coverage; zero observed events is not a broken collector).'));}
+  const maturity=$('experiment-maturity');
+  if(maturity){
+    maturity.replaceChildren();
+    const adaptive=r.adaptive_levels||{};
+    for(const h of adaptive.horizons||[]){
+      maturity.append(el('p','Adaptive levels ('+h.horizon+'-session, '+h.promotion+') · '+h.recorded_sessions+' registered / '+h.paired_sessions+' paired / '+h.awaiting_resolution+' awaiting resolution · Baseline filled '+(h.baseline?.filled??0)+' vs adaptive filled '+(h.adaptive?.filled??0)+'.'));
+    }
+    for(const exp of r.shadow_experiments||[]){
+      maturity.append(el('p','Paper filter trial '+exp.name+' ('+exp.status+') · '+(exp.collected_sessions||0)+' collected / '+(exp.resolved_sessions||0)+' / 60 resolved sessions required. '+(exp.result?.status||'Collecting unseen sessions before promotion gate.')));
+    }
+    if(perf.by_selection_policy){
+      const cohorts=Object.entries(perf.by_selection_policy).map(([k,v])=>k+': '+v.sessions+' sessions').join(' · ');
+      maturity.append(el('p','Selection-policy cohorts · '+cohorts+'.'));
+    }
+    if(!maturity.children.length)maturity.append(el('p','No experimental protocol counts saved yet.'));
+  }
   text('disclosure-status',(feed.status||'Not collected')+' · '+(feed.message||'The scheduled collector will archive the latest official records.')+(feed.last_success_at?' · Last success '+new Date(feed.last_success_at).toLocaleString('en-GB'):''));
   $('disclosure-list').replaceChildren();
   for(const event of feed.events||[]){const row=el('article','','disclosure-row'),heading=el('h3',(event.symbol?event.symbol+' · ':'')+event.title);heading.dir='auto';row.append(heading);
@@ -40,14 +56,16 @@ function render() {
   const versioned = data.signals.some(r=>r.shortlist);
   const basis = versioned ? ' verified-EGP candidates.' : ' saved candidates.';
   text('shortlist-note','For '+(data.target_session||'the next session')+' · '+picks.length+'/5'+basis+
+    ' Relative research rank only; not permission to trade.'+
     (picks.length<5&&versioned?' Eligible rows must pass currency, liquidity, history and plan checks.':''));
   $('quote-filter').disabled = !versioned;
   $('shortlist').replaceChildren();
   for(const r of picks){
     const card=el('article','','shortlist-row'), head=el('div','','shortlist-head');
     const button=el('button','#'+r.candidate_rank+' '+r.symbol,'row-button');button.onclick=()=>showDetail(r);
-    head.append(button,el('span','Score '+number(r.next_day_score,1)+' / 100','mono'));
-    card.append(head,el('p',r.company,'muted'),el('p','Close '+quotePrice(r.latest_close,r)+' · Target '+price(r.next_day_target)+' · Stop '+price(r.next_day_stop_loss),'mono small'));
+    const probText=r.next_day_probability==null?'Prob. unvalidated':'Target prob. '+pct(r.next_day_probability);
+    head.append(button,el('span','Setup '+number(r.next_day_score,1)+' / 100 · '+probText,'mono'));
+    card.append(head,el('p',r.company,'muted'),el('p','Close '+quotePrice(r.latest_close,r)+' · Target '+price(r.next_day_target)+' · Stop '+price(r.next_day_stop_loss)+(r.plans?.next_day?.policy?' · Active plan '+r.plans.next_day.policy:''),'mono small'));
     const reasons=el('ul');for(const reason of r.selection_reasons||[])reasons.append(el('li',reason));
     card.append(reasons,el('p',r.source_status||'Source confirmation unavailable','small muted'));
     const paper=data.paper?.session===data.target_session?(data.paper.orders||[]).find(o=>o.symbol===r.symbol):null;
@@ -114,7 +132,9 @@ function loadHistory(){
 function showDetail(r) {
   const h=$('horizon').value;text('detail-title',r.symbol);text('detail-company',r.company);$('levels').replaceChildren();
   const plan=r.plans?.[h];
-  const values=[['Reference close',quotePrice(r.latest_close,r)],['Quote currency',r.shortlist?.currency||r.shortlist?.status||'Not recorded'],['Shortlist',r.shortlist?.exclusion||(r.shortlist?.policy||'Saved policy not recorded')],['Target',price(h==='next_day'?r.next_day_target:r.swing_target)],['Stop',price(r[h+'_stop_loss'])],['Target-touch probability',pct(h==='next_day'?r.next_day_probability:r.swing_probability)],['Data quality',number(r.data_quality_score,0)+' / 100'],['Close consensus',r.consensus_confidence>0?number(r.consensus_confidence,0)+' / 100':'Unverified'],['Feature session',r.feature_session||'Legacy record'],['Evidence',r.legacy?'Legacy · not recalibrated':(h==='next_day'?r.model_version:r.swing_model_version)||'Technical only']];
+  const paperOrder=data.paper?.session===data.target_session?(data.paper.orders||[]).find(o=>o.symbol===r.symbol):null;
+  const paperText=paperOrder?(paperOrder.decision==='paper_eligible'?'Paper eligible · '+paperOrder.quantity+' planned shares':'Watch only · '+paperOrder.reasons.join('. ')):'Not in active paper session';
+  const values=[['Watchlist rank',r.candidate_rank?'#'+r.candidate_rank+' (relative research selection)':'Unranked'],['Paper eligibility',paperText],['Reference close',quotePrice(r.latest_close,r)],['Quote currency',r.shortlist?.currency||r.shortlist?.status||'Not recorded'],['Shortlist policy',r.shortlist?.exclusion||(r.shortlist?.policy||'Saved policy not recorded')],['Target',price(h==='next_day'?r.next_day_target:r.swing_target)],['Stop',price(r[h+'_stop_loss'])],['Setup score',number(r[h+'_score'],1)+' / 100'],['Target-touch probability',r[h==='next_day'?'next_day_probability':'swing_probability']==null?'Unavailable · unvalidated':pct(h==='next_day'?r.next_day_probability:r.swing_probability)],['Data quality',number(r.data_quality_score,0)+' / 100'],['Close consensus',r.consensus_confidence>0?number(r.consensus_confidence,0)+' / 100':'Unverified'],['Feature session',r.feature_session||'Legacy record'],['Evidence',r.legacy?'Legacy · not recalibrated':(h==='next_day'?r.model_version:r.swing_model_version)||'Technical only']];
   if(plan){
     values.push(['Active plan',plan.policy+' · '+(plan.status==='heuristic-active'?'Heuristic':'Unavailable')],
       ['Horizon',plan.horizon_sessions+' session'+(plan.horizon_sessions===1?'':'s')],
@@ -141,8 +161,17 @@ async function load(feedback=false) {
   try{
     if(snapshotNode)data=JSON.parse(snapshotNode.textContent);
     else{const response=await fetch('/api/overview');if(!response.ok)throw new Error('Cannot read saved data ('+response.status+')');data=await response.json();}
-    text('session',data.price_session||'—');text('scanned',data.scan?'Scan saved '+data.scan.generated_at.slice(0,10):'No scan saved');text('symbols',data.signals.length);text('hit-rate',pct(data.outcomes.target_hit_rate));text('hits',(data.outcomes.hits||0)+' / '+(data.outcomes.total||0)+' distinct resolved signals');text('trade-count',data.outcomes.executable_trades||0);text('trade-note',data.outcomes.executable_trades?'Trade win rate '+pct(data.outcomes.trade_win_rate):'Historical stops unavailable or outcomes pending');
-    text('notice',data.stale?'Saved data or features need refreshing. Run a market scan for the latest completed session.':'Prices and saved features match the latest completed session.');
+    text('session',data.price_session||'—');text('scanned',data.scan?'Scan saved '+data.scan.generated_at.slice(0,10):'No scan saved');text('symbols',data.signals.length);text('hit-rate',data.outcomes.total?pct(data.outcomes.target_hit_rate):'Unknown');text('hits',data.outcomes.total?(data.outcomes.hits||0)+' / '+data.outcomes.total+' distinct resolved signals':'Unknown · 0 resolved signals');text('trade-count',data.outcomes.executable_trades||0);text('trade-note',data.outcomes.executable_trades?'Trade win rate '+pct(data.outcomes.trade_win_rate):'Historical stops unavailable or outcomes pending');
+    const mode=data.source_mode||(snapshotNode?'Saved export':'Local data');
+    const minutes=data.snapshot_at?Math.max(0,Math.floor((Date.now()-Date.parse(data.snapshot_at))/60000)):null;
+    const age=minutes==null?'':minutes<1?' · Under a minute old':minutes<60?' · '+minutes+' min old':' · '+Math.floor(minutes/60)+' h old';
+    const loadedAt=data.snapshot_at?' · Updated '+new Date(data.snapshot_at).toLocaleString('en-GB',{timeZone:'Africa/Cairo'})+' Cairo':'';
+    const feature=data.feature_session||(data.signals[0]?.feature_session);
+    const verification=data.verified_through?' · Outcomes verified through '+data.verified_through:'';
+    const partial=(data.partial_failures||[]).length?' · Partial data: '+data.partial_failures.join('; '):'';
+    text('notice',mode+loadedAt+age+(feature?' · Feature session '+feature:'')+verification+
+      (data.stale&&feature?' · Waiting for a scan of '+data.expected_session+'.':'')+
+      (mode==='Unavailable'?' · No saved scan available.':'')+partial);
     if(data.scan&&data.scan.error_count)text('notice',$('notice').textContent+' '+data.scan.error_count+' symbols failed the scan checks.');
     $('notice').classList.toggle('good',!data.stale);validation('next-validation',data.validation.next_day);validation('swing-validation',data.validation.swing);render();loadHistory();renderResearch();
     if(feedback)notifyUser('View refreshed · '+data.signals.length+' saved symbols.');

@@ -1,4 +1,4 @@
-"""Build a bounded news link index from official notices and publisher RSS."""
+"""Build a bounded news index from official notices and publisher RSS."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -14,12 +14,18 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 from praecursor.collectors.egx_disclosures import SOURCE, ingest_records, parse_homepage, text_only
+from praecursor.reporting.snapshot_transport import open_with_retry
 
 RELEASE = "https://github.com/ahmedwalidd09/Praecursor-EGX/releases/download/news-latest/news.json"
 SOURCES = {
     "egx": ("Egyptian Exchange", SOURCE),
     "macro": ("Arab Finance · Macroeconomy", "https://www.arabfinance.com/en/rss/rssbycat/1"),
     "banking": ("Arab Finance · Finance and banking", "https://www.arabfinance.com/en/rss/rssbycat/2"),
+}
+ORGANIZATIONS = {
+    "egx": "Egyptian Exchange",
+    "macro": "Arab Finance",
+    "banking": "Arab Finance",
 }
 EGX_CATEGORIES = {
     "trading_resumption": "Trading notices", "trading_suspension": "Trading notices",
@@ -30,6 +36,7 @@ EGX_CATEGORIES = {
 RSS_CATEGORIES = {"macro": "Macroeconomy", "banking": "Finance and banking"}
 MAX_ITEMS = 300
 MAX_SNAPSHOT = 1_000_000
+MAX_SUMMARY = 320
 RETENTION = timedelta(days=30)
 STALE_AFTER = timedelta(hours=14)
 
@@ -37,9 +44,10 @@ STALE_AFTER = timedelta(hours=14)
 class SourceRedirects(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         old, new = urlsplit(req.full_url), urlsplit(newurl)
-        allowed = new.scheme == "https" and new.netloc == old.netloc
+        allowed = new.scheme == "https" and new.netloc == old.netloc and not new.username and not new.password
         if req.full_url == RELEASE:
-            allowed |= new.scheme == "https" and new.netloc == "release-assets.githubusercontent.com"
+            allowed |= (new.scheme == "https" and new.netloc == "release-assets.githubusercontent.com"
+                        and not new.username and not new.password)
         if not allowed:
             raise ValueError("Unexpected news source redirect")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -47,7 +55,8 @@ class SourceRedirects(HTTPRedirectHandler):
 
 def fetch(url, limit=5_000_000):
     request = Request(url, headers={"User-Agent": "Praecursor-EGX news index"})
-    with build_opener(SourceRedirects()).open(request, timeout=15) as response:
+    opener = build_opener(SourceRedirects())
+    with open_with_retry(request, opener=opener, timeout=15) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("News response exceeded size limit")
@@ -71,11 +80,70 @@ def iso(value):
     return value.isoformat() if value else None
 
 
+def _clean_text(value):
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+
+
+def _clip(text, limit=MAX_SUMMARY):
+    text = _clean_text(text)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].strip()
+    return (cut or text[:limit - 1]).rstrip(".,;:") + "…"
+
+
+def _strip_egx_boilerplate(text):
+    cleaned = _clean_text(text)
+    if not cleaned:
+        return ""
+    match = re.search(r"\bContent\s*:\s*(.+)$", cleaned, re.I)
+    if match:
+        return match.group(1).strip()
+    cleaned = re.sub(r"^Company(?:\s+Name)?\s*:\s*.*?(?=\b(?:Currency|F/S|ISIN|Period|Net)\b|$)", "", cleaned, flags=re.I)
+    return cleaned.strip(" :-") or _clean_text(text)
+
+
+def official_summary(kind, title, title_ar, body, body_ar, facts):
+    """Build a deterministic factual summary grounded strictly in official disclosure fields."""
+    parts = []
+    if isinstance(facts, dict):
+        periods = facts.get("stated_periods") or []
+        if periods:
+            p = periods[0]
+            parts.append(f"{p['scope'].capitalize()} ({p['start']} to {p['end']})")
+        if facts.get("currency"):
+            parts.append(f"Currency: {facts['currency']}")
+        if facts.get("unit"):
+            parts.append(f"Units: {facts['unit']}")
+        if facts.get("net_profit_evidence"):
+            parts.append(_clean_text(facts["net_profit_evidence"]))
+        elif facts.get("net_profit") is not None:
+            parts.append(f"Net profit: {facts['net_profit']:,.0f}")
+        if facts.get("comparative_profit_evidence"):
+            parts.append(_clean_text(facts["comparative_profit_evidence"]))
+    if parts:
+        summary = _clip(" · ".join(parts))
+        summary_kind = "extracted_facts"
+    else:
+        excerpt = _strip_egx_boilerplate(body)
+        if excerpt and excerpt.lower() != _clean_text(title).lower():
+            summary = _clip(excerpt)
+            summary_kind = "official_excerpt"
+        else:
+            summary = ""
+            summary_kind = "official_title_only"
+    ar_excerpt = _strip_egx_boilerplate(body_ar)
+    summary_ar = _clip(ar_excerpt) if ar_excerpt and ar_excerpt != _clean_text(title_ar) else ""
+    return summary, summary_ar, summary_kind
+
+
 def official_items(data, now):
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         ingest_records(db, parse_homepage(data), now)
-        rows = db.execute("""SELECT event_id,title,title_ar,source_url,event_type,symbol,published_at
+        rows = db.execute("""SELECT event_id,title,title_ar,body,body_ar,facts_json,source_url,event_type,symbol,published_at
             FROM disclosure_events ORDER BY event_id LIKE 'financialStatements:%', event_id""").fetchall()
 
     def match_key(row):
@@ -103,7 +171,13 @@ def official_items(data, now):
             if alias:
                 seen.add(alias)
                 aliases.append(alias)
-        yield dict(source="egx", title=row["title"][:360], title_ar=row["title_ar"][:360],
+        facts = json.loads(row["facts_json"] or "{}")
+        summary, summary_ar, summary_kind = official_summary(
+            kind, row["title"], row["title_ar"], row["body"], row["body_ar"], facts
+        )
+        yield dict(source="egx", source_kind="official_disclosure", organization=ORGANIZATIONS["egx"],
+                   title=_clean_text(row["title"])[:360], title_ar=_clean_text(row["title_ar"])[:360],
+                   summary=summary, summary_ar=summary_ar, summary_kind=summary_kind,
                    url=key, category=EGX_CATEGORIES[kind], symbols=[row["symbol"]] if row["symbol"] else [],
                    published_at=row["published_at"], source_updated_at=None, aliases=aliases)
 
@@ -127,9 +201,10 @@ def rss_items(data, source, now, *, personal=False):
         updated = timestamp(item.findtext("{http://www.w3.org/2005/Atom}updated"))
         if any(date and date > now for date in (published, updated)):
             continue
-        headline = text_only(item.findtext("title", ""))
+        headline = _clean_text(text_only(item.findtext("title", "")))
         if not headline:
             continue
+        desc = _clean_text(text_only(item.findtext("description", "")))
         # Public index stores derived topics and links. Publisher headlines stay local.
         topic = RSS_CATEGORIES[source]
         for label, pattern in (
@@ -143,7 +218,12 @@ def rss_items(data, source, now, *, personal=False):
             if re.search(pattern, headline, re.I):
                 topic = label
                 break
-        yield dict(source=source, title=headline[:360] if personal else topic, title_ar="",
+        has_distinct_desc = bool(personal and desc and desc.lower() != headline.lower() and not headline.lower().startswith(desc.lower()))
+        yield dict(source=source, source_kind="editorial_news", organization=ORGANIZATIONS[source],
+                   title=headline[:360] if personal else topic, title_ar="",
+                   summary=_clip(desc) if has_distinct_desc else "",
+                   summary_ar="",
+                   summary_kind=("personal_rss_excerpt" if has_distinct_desc else "personal_rss_headline") if personal else "cloud_topic_index",
                    url="https://www.arabfinance.com" + link.path.lower(),
                    category=RSS_CATEGORIES[source], symbols=[],
                    published_at=iso(published), source_updated_at=iso(updated))
@@ -157,6 +237,12 @@ def read_source(source, now, *, personal=False):
     return items
 
 
+def active_organizations(sources):
+    orgs = {ORGANIZATIONS[name] for name, info in sources.items()
+            if name in ORGANIZATIONS and isinstance(info, dict) and info.get("status") == "ok"}
+    return sorted(orgs)
+
+
 def collect(previous, now, loader=read_source):
     stamp = iso(now)
     items = {item["url"]: item for item in previous.get("items", [])}
@@ -168,10 +254,11 @@ def collect(previous, now, loader=read_source):
             try:
                 new = requests[source].result()
             except (OSError, ValueError, ET.ParseError, UnicodeError) as exc:
-                health[source] = dict(label=label, status="unavailable", last_success_at=last_success,
-                                      count=0, error=type(exc).__name__)
+                health[source] = dict(label=label, organization=ORGANIZATIONS[source], status="unavailable",
+                                      last_success_at=last_success, count=0, error=type(exc).__name__)
                 continue
-            health[source] = dict(label=label, status="ok", last_success_at=stamp, count=len(new))
+            health[source] = dict(label=label, organization=ORGANIZATIONS[source], status="ok",
+                                  last_success_at=stamp, count=len(new))
             for item in new:
                 old = items.get(item["url"], {})
                 prior_aliases = [items.pop(url, {}) for url in item.pop("aliases", [])]
@@ -183,7 +270,8 @@ def collect(previous, now, loader=read_source):
                     continue
                 item["last_seen_at"] = stamp
                 item["revised_at"] = old.get("revised_at")
-                if old and any(old.get(key) != item[key] for key in ("title", "title_ar", "source_updated_at")):
+                if old and any(old.get(key, "") != item.get(key, "")
+                               for key in ("title", "title_ar", "summary", "summary_ar", "source_updated_at")):
                     item["revised_at"] = stamp
                 items[item["url"]] = item
 
@@ -193,7 +281,8 @@ def collect(previous, now, loader=read_source):
     recent = [item for item in items.values()
               if timestamp(source_date(item) or item["first_seen_at"]) >= now - RETENTION]
     recent.sort(key=lambda item: (source_date(item) or "", item["first_seen_at"], item["url"]), reverse=True)
-    return dict(version=1, generated_at=stamp, sources=health, items=recent[:MAX_ITEMS])
+    return dict(version=1, generated_at=stamp, organizations=active_organizations(health),
+                sources=health, items=recent[:MAX_ITEMS])
 
 
 def load_snapshot(data):
@@ -212,9 +301,11 @@ def load_snapshot(data):
     ):
         raise ValueError("Invalid news source status")
     fields = ("source", "title", "title_ar", "url", "category")
+    optional_str = ("summary", "summary_ar", "summary_kind", "source_kind", "organization")
     dates = ("published_at", "source_updated_at", "revised_at")
     for item in items:
         if (not isinstance(item, dict) or any(not isinstance(item.get(key), str) for key in fields)
+                or any(key in item and not isinstance(item[key], str) for key in optional_str)
                 or item["source"] not in SOURCES or not timestamp(item.get("first_seen_at"))
                 or not timestamp(item.get("last_seen_at")) or any(key not in item or
                     (item[key] is not None and not timestamp(item[key])) for key in dates)
@@ -223,13 +314,14 @@ def load_snapshot(data):
             raise ValueError("Invalid news item")
         link = urlsplit(item["url"])
         expected_host = "beta.egx.com.eg" if item["source"] == "egx" else "www.arabfinance.com"
-        if link.scheme != "https" or link.netloc != expected_host:
+        if link.scheme != "https" or link.netloc != expected_host or link.username or link.password:
             raise ValueError("Unexpected news link")
     return state
 
 
 def write_snapshot(path, state):
     path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
         try:

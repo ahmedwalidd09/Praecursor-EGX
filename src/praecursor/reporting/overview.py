@@ -24,11 +24,11 @@ def clean(value):
     return value
 
 
-def overview(database=DATABASE):
+def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports", include_private=True):
     result=dict(signals=[],scan=None,price_session=None,expected_session=completed_session().isoformat(),
                 outcomes={},validation={},model_status="Technical scoring",stale=True,history=[],paper={},disclosures={},research={})
     for horizon in ("next_day","swing"):
-        path=ROOT/"reports"/f"{horizon}_validation.json"
+        path=Path(validation_dir)/f"{horizon}_validation.json"
         if path.exists():
             result["validation"][horizon]=json.loads(path.read_text(encoding="utf-8"))
     if not Path(database).exists():
@@ -36,14 +36,33 @@ def overview(database=DATABASE):
     with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True)) as conn:
         conn.row_factory=sqlite3.Row
         result["history"] = prediction_history(conn)
-        result["paper"] = paper_summary(conn)
-        result["disclosures"] = disclosure_summary(conn)
+        if include_private:
+            result["paper"] = paper_summary(conn)
+            result["disclosures"] = disclosure_summary(conn)
         result["research"] = research_summary(conn)
+        from praecursor.analysis.adaptive_levels import adaptive_summary
+        result["research"]["adaptive_levels"] = adaptive_summary(conn)
+        if "shadow_experiments" in {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}:
+            sess_exists = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='shadow_sessions'").fetchone())
+            result["research"]["shadow_experiments"] = [
+                dict(
+                    name=r["name"], status=r["status"],
+                    definition=json.loads(r["definition"]) if r["definition"] else {},
+                    registered_at=r["registered_at"], decision_at=r["decision_at"],
+                    result=json.loads(r["result"]) if r["result"] else None,
+                    collected_sessions=conn.execute("SELECT count(*) FROM shadow_sessions WHERE name=?", (r["name"],)).fetchone()[0] if sess_exists else 0,
+                    resolved_sessions=conn.execute("SELECT count(*) FROM shadow_sessions WHERE name=? AND result IS NOT NULL", (r["name"],)).fetchone()[0] if sess_exists else 0,
+                )
+                for r in conn.execute("SELECT * FROM shadow_experiments ORDER BY registered_at")
+            ]
         tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "source_prices" in tables:
             result["price_session"]=conn.execute("SELECT max(date(trade_date)) FROM source_prices WHERE source!='mubasher'").fetchone()[0]
         if "scanner_runs" in tables:
-            run=conn.execute("SELECT * FROM scanner_runs WHERE id IN (SELECT run_id FROM scanner_signals) ORDER BY id DESC LIMIT 1").fetchone()
+            if run_id is None:
+                run=conn.execute("SELECT * FROM scanner_runs WHERE id IN (SELECT run_id FROM scanner_signals) ORDER BY id DESC LIMIT 1").fetchone()
+            else:
+                run=conn.execute("SELECT * FROM scanner_runs WHERE id=?", (run_id,)).fetchone()
             if run:
                 result["scan"]=dict(run)
                 from praecursor.analysis.adaptive_levels import adaptive_notes

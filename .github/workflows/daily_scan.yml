@@ -107,7 +107,7 @@ jobs:
           python tools/run_autonomous_pipeline.py $FLAGS
 
       - name: Persist Updated Database to GitHub Release
-        if: always() && steps.database.outcome == 'success'
+        if: always() && steps.database.outcome == 'success' && inputs.dry_run_telegram != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -136,7 +136,7 @@ jobs:
           retention-days: 30
 
       - name: Retain Recovery Snapshot
-        if: always() && steps.database.outcome == 'success'
+        if: always() && steps.database.outcome == 'success' && inputs.dry_run_telegram != true
         uses: actions/upload-artifact@v4
         with:
           name: database-scan-${{ github.run_id }}

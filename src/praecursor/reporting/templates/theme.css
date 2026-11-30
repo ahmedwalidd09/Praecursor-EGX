@@ -34,6 +34,12 @@
 .news-row h3{margin:5px 0 8px;font-size:18px;letter-spacing:-.02em;line-height:1.35;text-wrap:pretty;overflow-wrap:anywhere}
 .news-row h3 a:hover{text-decoration:underline;text-underline-offset:4px}
 .news-translation{font-size:13px;text-align:start;margin-bottom:9px}
+.news-summary-box{margin:6px 0 10px}
+.news-summary-label{display:block;font:10px/1.5 var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:4px}
+.news-summary{font-size:13px;color:var(--silver);line-height:1.55;max-width:74ch;margin-bottom:6px;overflow-wrap:anywhere}
+.news-meta{margin-top:8px;font-size:12px;color:var(--muted)}
+.news-meta summary{cursor:pointer;font:11px/1.6 var(--mono);color:var(--muted);min-height:28px;display:inline-flex;align-items:center}
+.news-meta p{margin-top:4px}
 .news-tags{display:flex;flex-wrap:wrap;gap:6px}
 .news-tags li{border:1px solid var(--line);border-radius:3px;color:var(--muted);padding:2px 7px;font:11px/1.5 var(--mono)}
 .news-sources{padding:18px 0;border-top:1px solid var(--line)}

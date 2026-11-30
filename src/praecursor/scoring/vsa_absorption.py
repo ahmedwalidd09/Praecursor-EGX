@@ -4,12 +4,7 @@ from praecursor.scoring.result import IndicatorResult
 
 
 class VSAAbsorptionIndicator(Indicator):
-    """
-    Volume Spread Analysis (VSA) Institutional Supply Absorption Detector.
-    
-    Identifies 'Effort vs Result' anomalies where smart money absorbs selling pressure
-    at key resistance pivots, clearing the way for a supply-free explosive markup.
-    """
+    """Daily volume/range compression proxy (actual institutional order flow is unobserved)."""
 
     def __init__(self, lookback: int = 20):
         self.lookback = lookback

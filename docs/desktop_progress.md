@@ -1,10 +1,13 @@
 # Praecursor Native Desktop Implementation Ledger
 
-Status: **Accepted Locally (Desktop + Engine + Packaged Verification Passed; CI Artifact Pending Push)**
+Status: **Shipped on `main` (v0.5.0 Accepted Locally & Remote Windows CI Build Verified)**
 Target Version: `0.5.0`
-Base Commit: `850c1f9` (+ release acceptance fixes in working tree)
+Shipped Commits: `ca59667` (`v0.5.0` desktop release acceptance fixes & CI packaging), `2b77733` (workspace rules, `.gitignore` hardening, `codegraph` refresh, scratch cleanup)
 
 ## Delivered Artifacts
+- **Remote Windows CI Build & Artifact**:
+  - **Workflow Run**: `Desktop Verification CI` run [`47340184831`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831) (job [`145065710155`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831/job/145065710155), `head_sha`: `2b77733c5582097551262b3d7c77ee55df39c8e5`, `conclusion`: `success`)
+  - **Uploaded Artifact**: `praecursor-windows-desktop-2b77733c5582097551262b3d7c77ee55df39c8e5` (Artifact ID `15843022985`, `67,104,845` bytes compressed, [Download / Inspect in Run Artifacts](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831/artifacts/15843022985))
 - **Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`147.39 MB`, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/DBs)
 - **Executable SHA-256**: `3f6839ab5d8b7543f0d488512972091adcc6f4dd8b8813103a64a921dc1e6ced` (`dist/Praecursor/SHA256SUMS.txt`, `dist/Praecursor/BUILD_INFO.json`)
 - **Desktop & Start Menu Shortcuts**:
@@ -37,7 +40,8 @@ Base Commit: `850c1f9` (+ release acceptance fixes in working tree)
    - Extended `.github/workflows/desktop_checks.yml` to build the portable Windows bundle from `.[desktop]`, smoke-launch `Praecursor.exe` with bounded `WM_CLOSE`, and upload the approved artifact.
 
 ## Verification Results (Post-Final-Edit)
-- **Desktop Suite**: `.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` -> **18 passed in 15.04s**.
+- **Remote Windows CI (`windows-latest`)**: Run [`47340184831`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831) passed `Run native desktop tests`, `Build portable Windows package`, `Inspect bundle and smoke-launch packaged executable with bounded close` (`WM_CLOSE` exit `0`), and `Upload portable Windows desktop artifact`.
+- **Desktop Suite**: `.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` -> **18 passed in 16.02s** (verified on `ca59667`/`2b77733`; prior acceptance run also 18 passed).
 - **Engine Regression Suite**: `python -m pytest tests --ignore=tests/desktop -q` -> **244 passed, 10 skipped in 179.18s** (run after all `src/praecursor/reporting/` & engine edits; final edit afterward touched only `overview.py`, `state_panel.py`, and `docs/`).
 - **External Packaged Verification** (`%TEMP%\Praecursor Rélease Build\Praecursor.exe`, read-only ACL, CWD=`C:\Windows\System32`, `PRAECURSOR_DISABLE_LOCAL_DB=1`, isolated `PRAECURSOR_DATA_DIR`):
   - Unapproved gate: `Praecursor — Device Authorization` shown in `3108.3 ms`, clean `WM_CLOSE` exit `0` (`184.6 ms`).
@@ -48,7 +52,6 @@ Base Commit: `850c1f9` (+ release acceptance fixes in working tree)
   - UIA accessibility: 30 accessible element names verified; UIA `InvokePattern` navigation verified across all 7 workspaces.
 
 ## Explicit Open / Unverified Gates
-- **Windows CI Build & Artifact Link**: `.github/workflows/desktop_checks.yml` was updated locally; remote CI build/artifact link awaits committing and pushing these changes to `main` (prior run `46399887823` on `850c1f9` passed tests only without artifact).
 - **Code Signing**: Local `Praecursor.exe` is unsigned (no code-signing certificate purchased/applied).
 - **Manual Narrator Audio Review & OS-Level Display DPI**: UIA tree and `QT_SCALE_FACTOR` (`100%–200%`) were verified programmatically; interactive human-listened Windows Narrator playback and changing system-wide Windows Display Settings DPI were not exercised manually.
 - **Unrelated Workspace Files Preserved**: `data/scan_status.json`, `docs/antigravity_handoff.md`, and `docs/native_desktop_master_prompt.md` remain untouched.

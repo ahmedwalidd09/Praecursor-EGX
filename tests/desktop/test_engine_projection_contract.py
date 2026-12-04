@@ -555,3 +555,131 @@ def test_access_gate_paths_legacy_migration_and_unavailable_service(qt_app, isol
     dlg._request_pin()  # Throttled!
     assert calls == 1
     dlg.close()
+
+
+def test_desktop_workspace_service_snapshot_first_and_fallbacks(authorized_env, tmp_path, monkeypatch):
+    import gzip
+    from hashlib import sha256
+    from zipfile import ZipFile
+    import praecursor.reporting.workspace_snapshot as ws
+    from tools.build_workspace_snapshot import build_workspace_snapshot
+
+    db_path = tmp_path / "engine.sqlite"
+    val_dir = tmp_path / "validation"
+    _build_engine_db(db_path, val_dir)
+
+    as_of = datetime(2026, 11, 26, 17, 0, tzinfo=timezone.utc)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return as_of
+
+    monkeypatch.setattr(ws, "datetime", FrozenClock)
+
+    db_gz = tmp_path / "praecursor.db.gz"
+    db_gz_bytes = gzip.compress(db_path.read_bytes())
+    db_gz.write_bytes(db_gz_bytes)
+    models_zip = tmp_path / "model-state.zip"
+    with ZipFile(models_zip, "w") as z:
+        z.writestr("next_day/report.json", (val_dir / "next_day_validation.json").read_text(encoding="utf-8"))
+    models_bytes = models_zip.read_bytes()
+
+    snap_gz = tmp_path / "workspace-snapshot.json.gz"
+    build_workspace_snapshot(db_path, val_dir, snap_gz, db_archive=db_gz, models_archive=models_zip, as_of=as_of)
+    snap_bytes = snap_gz.read_bytes()
+
+    def make_meta(snap_present=True, snap_digest=None):
+        return (
+            "db:10:2026-11-26T17:00:00+00:00|models:20:2026-11-26T16:50:00+00:00",
+            as_of,
+            {
+                "db": "sha256:" + sha256(db_gz_bytes).hexdigest(),
+                "models": "sha256:" + sha256(models_bytes).hexdigest(),
+                "db_updated_at": "2026-11-26T16:55:00+00:00",
+                "models_updated_at": "2026-11-26T16:50:00+00:00",
+                "snapshot": (
+                    {
+                        "id": "30",
+                        "updated_at": "2026-11-26T17:00:00+00:00",
+                        "digest": snap_digest or ("sha256:" + sha256(snap_bytes).hexdigest()),
+                    }
+                    if snap_present
+                    else None
+                ),
+            },
+        )
+
+    # 1. Snapshot-first load: only SNAPSHOT_ASSET is downloaded, read_cached_only() validates it
+    downloaded = []
+
+    def snap_only(url, path, limit):
+        downloaded.append(url)
+        assert url == ws.SNAPSHOT_ASSET
+        path.write_bytes(snap_bytes)
+
+    monkeypatch.setattr(ws, "asset_metadata", lambda: make_meta(snap_present=True))
+    monkeypatch.setattr(ws, "release_asset", snap_only)
+
+    cache_file = authorized_env / "cache" / "workspace_snapshot.json"
+    svc = WorkspaceDataService(cache_path=cache_file, local_db=None)
+    loaded = svc.fetch_snapshot(force=True)
+    assert downloaded == [ws.SNAPSHOT_ASSET]
+    assert loaded["source_mode"] == "Cloud snapshot"
+    assert loaded["run_id"] == 2
+    assert loaded["feature_session"] == "2026-11-25"
+    assert [s["symbol"] for s in loaded["signals"]] == ["COMI", "USDX"]
+    cached = svc.read_cached_only()
+    assert cached is not None
+    assert cached["run_id"] == 2
+
+    # 2. SHA-256 mismatch -> automatic fallback to praecursor.db.gz
+    downloaded.clear()
+
+    def fallback_assets(url, path, limit):
+        downloaded.append(url)
+        if url == ws.SNAPSHOT_ASSET:
+            path.write_bytes(snap_bytes)
+        elif url == ws.DATABASE_ASSET:
+            path.write_bytes(db_gz_bytes)
+        elif url == ws.VALIDATION_ASSET:
+            path.write_bytes(models_bytes)
+
+    svc.clear_cache()
+    monkeypatch.setattr(ws, "asset_metadata", lambda: make_meta(snap_present=True, snap_digest="sha256:" + ("f" * 64)))
+    monkeypatch.setattr(ws, "release_asset", fallback_assets)
+    fallback_view = svc.fetch_snapshot(force=True)
+    assert fallback_view["source_mode"] == "Cloud snapshot"
+    assert fallback_view["run_id"] == 2
+    assert ws.SNAPSHOT_ASSET in downloaded
+    assert ws.DATABASE_ASSET in downloaded
+
+    # 3. Missing-asset fallback (snapshot=None) -> skips SNAPSHOT_ASSET, loads praecursor.db.gz
+    downloaded.clear()
+    svc.clear_cache()
+    monkeypatch.setattr(ws, "asset_metadata", lambda: make_meta(snap_present=False))
+    missing_view = svc.fetch_snapshot(force=True)
+    assert missing_view["source_mode"] == "Cloud snapshot"
+    assert ws.SNAPSHOT_ASSET not in downloaded
+    assert ws.DATABASE_ASSET in downloaded
+
+    # 4. Corrupt payload with matching SHA-256 + unavailable DB -> rejected, returns Unavailable
+    corrupt_snap = gzip.compress(b"{not-valid-json")
+    svc.clear_cache()
+    monkeypatch.setattr(
+        ws,
+        "asset_metadata",
+        lambda: make_meta(snap_present=True, snap_digest="sha256:" + sha256(corrupt_snap).hexdigest()),
+    )
+
+    def corrupt_snap_and_missing_db(url, path, limit):
+        if url == ws.SNAPSHOT_ASSET:
+            path.write_bytes(corrupt_snap)
+        else:
+            raise OSError("DB mirror unavailable")
+
+    monkeypatch.setattr(ws, "release_asset", corrupt_snap_and_missing_db)
+    err_view = svc.fetch_snapshot(force=True)
+    assert err_view["source_mode"] == "Unavailable"
+    assert err_view["sync_error_stage"] == "network_or_asset"
+    assert not cache_file.exists()

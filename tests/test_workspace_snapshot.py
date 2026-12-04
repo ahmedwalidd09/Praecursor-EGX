@@ -326,3 +326,325 @@ def test_overview_endpoint_fallback_modes_and_no_side_effects(tmp_path, monkeypa
     assert res.status_code == 200
     assert res.headers["Cache-Control"] == "no-store"
     assert res.json()["source_mode"] == "Cached cloud snapshot"
+
+
+def _frozen_clock(monkeypatch, moment=NOW):
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment
+
+    monkeypatch.setattr(workspace, "datetime", FrozenClock)
+
+
+_UNSET = object()
+
+
+def _make_release_payload(db_gz_bytes, models_zip_bytes=None, snap_gz_bytes=None, *,
+                          snap_digest_override=_UNSET, snap_updated="2026-11-16T15:00:00Z",
+                          db_updated="2026-11-16T14:55:00Z", models_updated="2026-11-16T14:50:00Z",
+                          snap_size_override=None):
+    db_assets = [{
+        "id": 1001,
+        "browser_download_url": workspace.DATABASE_ASSET,
+        "size": len(db_gz_bytes),
+        "updated_at": db_updated,
+        "digest": "sha256:" + sha256(db_gz_bytes).hexdigest(),
+    }]
+    if snap_gz_bytes is not None:
+        digest = (
+            snap_digest_override
+            if snap_digest_override is not _UNSET
+            else ("sha256:" + sha256(snap_gz_bytes).hexdigest())
+        )
+        db_assets.append({
+            "id": 1002,
+            "browser_download_url": workspace.SNAPSHOT_ASSET,
+            "size": snap_size_override if snap_size_override is not None else len(snap_gz_bytes),
+            "updated_at": snap_updated,
+            "digest": digest,
+        })
+    models_assets = []
+    if models_zip_bytes is not None:
+        models_assets.append({
+            "id": 2001,
+            "browser_download_url": workspace.VALIDATION_ASSET,
+            "size": len(models_zip_bytes),
+            "updated_at": models_updated,
+            "digest": "sha256:" + sha256(models_zip_bytes).hexdigest(),
+        })
+    return {"assets": db_assets}, {"assets": models_assets}
+
+
+def test_build_workspace_snapshot_and_asset_metadata_parsing(tmp_path, monkeypatch):
+    from tools.build_workspace_snapshot import build_workspace_snapshot
+
+    db_path = tmp_path / "backup.db"
+    build_test_db(db_path)
+    db_gz = tmp_path / "praecursor.db.gz"
+    db_gz.write_bytes(gzip.compress(db_path.read_bytes()))
+
+    val_dir = tmp_path / "reports"
+    val_dir.mkdir()
+    (val_dir / "next_day_validation.json").write_text(
+        json.dumps({"status": "insufficient_history", "promoted": False, "reason": "Need 40 sessions"}),
+        encoding="utf-8",
+    )
+    models_zip = tmp_path / "model-state.zip"
+    with ZipFile(models_zip, "w") as z:
+        z.writestr("next_day/report.json", (val_dir / "next_day_validation.json").read_text(encoding="utf-8"))
+
+    snap_out = tmp_path / "workspace-snapshot.json.gz"
+    summary = build_workspace_snapshot(
+        db_path,
+        val_dir,
+        snap_out,
+        db_archive=db_gz,
+        models_archive=models_zip,
+        as_of=NOW,
+    )
+    assert snap_out.is_file()
+    assert summary["run_id"] == 1
+    assert summary["feature_session"] == "2026-11-15"
+    assert summary["digest"] == "sha256:" + sha256(snap_out.read_bytes()).hexdigest()
+    assert 0 < summary["compressed_bytes"] < summary["uncompressed_bytes"]
+    decoded = workspace.decode(gzip.decompress(snap_out.read_bytes()), NOW)
+    assert decoded["source_digests"] == {
+        "db": "sha256:" + sha256(db_gz.read_bytes()).hexdigest(),
+        "models": "sha256:" + sha256(models_zip.read_bytes()).hexdigest(),
+    }
+    assert decoded["data"]["validation"]["next_day"]["reason"] == "Need 40 sessions"
+
+    # asset_metadata queries db-latest once and handles snapshot present vs absent/oversized
+    db_rel, models_rel = _make_release_payload(db_gz.read_bytes(), models_zip.read_bytes(), snap_out.read_bytes())
+    fetched_tags = []
+
+    def fake_fetch_release(tag):
+        fetched_tags.append(tag)
+        return db_rel if tag == "db-latest" else models_rel
+
+    monkeypatch.setattr(workspace, "_fetch_release", fake_fetch_release)
+    identity, as_of, digest = workspace.asset_metadata()
+    assert fetched_tags == ["db-latest", "models-latest"]
+    assert identity.startswith("db:1001:")
+    assert digest["snapshot"]["id"] == "1002"
+    assert digest["snapshot"]["digest"] == summary["digest"]
+
+    # Oversized snapshot asset is ignored cleanly (snapshot=None)
+    db_rel_big, _ = _make_release_payload(
+        db_gz.read_bytes(), models_zip.read_bytes(), snap_out.read_bytes(),
+        snap_size_override=workspace.SNAPSHOT_ASSET_BYTES + 1,
+    )
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel_big if tag == "db-latest" else models_rel)
+    _, _, digest_big = workspace.asset_metadata()
+    assert digest_big["snapshot"] is None
+
+
+def test_workspace_feed_prefers_snapshot_asset_and_skips_db_download(tmp_path, monkeypatch):
+    from tools.build_workspace_snapshot import build_workspace_snapshot
+
+    _frozen_clock(monkeypatch, NOW)
+    db_path = tmp_path / "src.db"
+    build_test_db(db_path, include_post_open_rerun=True)
+    db_gz = tmp_path / "praecursor.db.gz"
+    db_gz.write_bytes(gzip.compress(db_path.read_bytes()))
+    val_dir = tmp_path / "reports"
+    val_dir.mkdir()
+    (val_dir / "next_day_validation.json").write_text(
+        json.dumps({"status": "insufficient_history", "promoted": False, "reason": "Need 40 sessions"}),
+        encoding="utf-8",
+    )
+    models_zip = tmp_path / "model-state.zip"
+    with ZipFile(models_zip, "w") as z:
+        z.writestr("next_day/report.json", (val_dir / "next_day_validation.json").read_text(encoding="utf-8"))
+    snap_gz = tmp_path / "workspace-snapshot.json.gz"
+    build_workspace_snapshot(db_path, val_dir, snap_gz, db_archive=db_gz, models_archive=models_zip, as_of=NOW)
+    snap_bytes = snap_gz.read_bytes()
+
+    db_rel, models_rel = _make_release_payload(db_gz.read_bytes(), models_zip.read_bytes(), snap_bytes)
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel if tag == "db-latest" else models_rel)
+
+    downloaded = []
+
+    def fake_release_asset(url, path, limit):
+        downloaded.append(url)
+        if url == workspace.SNAPSHOT_ASSET:
+            path.write_bytes(snap_bytes)
+            return
+        raise AssertionError(f"Unexpected asset download: {url}")
+
+    monkeypatch.setattr(workspace, "release_asset", fake_release_asset)
+    cache = tmp_path / "cache.json"
+    feed = workspace.WorkspaceFeed(cache)
+    view = feed.read()
+    assert downloaded == [workspace.SNAPSHOT_ASSET]
+    assert view["source_mode"] == "Cloud snapshot"
+    assert view["run_id"] == 1
+    assert [s["symbol"] for s in view["signals"]] == ["COMI"]
+    assert view["validation"]["next_day"]["reason"] == "Need 40 sessions"
+    assert cache.is_file()
+
+    # Second read with unchanged identity uses in-memory/cached identity without re-downloading
+    feed.next_check = 0
+    second = feed.read()
+    assert downloaded == [workspace.SNAPSHOT_ASSET]
+    assert second["source_mode"] == "Cloud snapshot"
+
+
+@pytest.mark.parametrize("mode", ["digest_mismatch", "missing_digest", "missing_asset", "http_404", "stale_timestamp", "source_digest_mismatch"])
+def test_workspace_feed_falls_back_to_database_when_snapshot_unavailable_or_untrusted(tmp_path, monkeypatch, mode):
+    from tools.build_workspace_snapshot import build_workspace_snapshot
+
+    _frozen_clock(monkeypatch, NOW)
+    db_path = tmp_path / "src.db"
+    build_test_db(db_path)
+    db_gz = tmp_path / "praecursor.db.gz"
+    db_gz_bytes = gzip.compress(db_path.read_bytes())
+    db_gz.write_bytes(db_gz_bytes)
+    val_dir = tmp_path / "reports"
+    val_dir.mkdir()
+    (val_dir / "next_day_validation.json").write_text(
+        json.dumps({"status": "insufficient_history", "promoted": False, "reason": "From DB fallback"}),
+        encoding="utf-8",
+    )
+    models_zip = tmp_path / "model-state.zip"
+    with ZipFile(models_zip, "w") as z:
+        z.writestr("next_day/report.json", (val_dir / "next_day_validation.json").read_text(encoding="utf-8"))
+    models_bytes = models_zip.read_bytes()
+
+    snap_gz = tmp_path / "workspace-snapshot.json.gz"
+    build_workspace_snapshot(db_path, val_dir, snap_gz, db_archive=db_gz, models_archive=models_zip, as_of=NOW)
+    snap_bytes = snap_gz.read_bytes()
+
+    if mode == "source_digest_mismatch":
+        # Rebuild snapshot against a different DB archive digest while release metadata advertises db_gz_bytes
+        other_gz = tmp_path / "other.db.gz"
+        other_gz.write_bytes(db_gz_bytes + b"\x00")
+        build_workspace_snapshot(db_path, val_dir, snap_gz, db_archive=other_gz, models_archive=models_zip, as_of=NOW)
+        snap_bytes = snap_gz.read_bytes()
+
+    kwargs = {}
+    if mode == "digest_mismatch":
+        kwargs["snap_digest_override"] = "sha256:" + ("0" * 64)
+    elif mode == "missing_digest":
+        kwargs["snap_digest_override"] = None
+    elif mode == "stale_timestamp":
+        kwargs["snap_updated"] = "2026-11-16T14:00:00Z"
+
+    db_rel, models_rel = _make_release_payload(
+        db_gz_bytes,
+        models_bytes,
+        None if mode == "missing_asset" else snap_bytes,
+        **kwargs,
+    )
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel if tag == "db-latest" else models_rel)
+
+    downloaded = []
+
+    def fake_release_asset(url, path, limit):
+        downloaded.append(url)
+        if url == workspace.SNAPSHOT_ASSET:
+            if mode == "http_404":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            path.write_bytes(snap_bytes)
+        elif url == workspace.DATABASE_ASSET:
+            path.write_bytes(db_gz_bytes)
+        elif url == workspace.VALIDATION_ASSET:
+            path.write_bytes(models_bytes)
+
+    monkeypatch.setattr(workspace, "release_asset", fake_release_asset)
+    feed = workspace.WorkspaceFeed(tmp_path / "cache.json")
+    view = feed.read()
+    assert view["source_mode"] == "Cloud snapshot"
+    assert [s["symbol"] for s in view["signals"]] == ["COMI"]
+    assert view["validation"]["next_day"]["reason"] == "From DB fallback"
+    assert workspace.DATABASE_ASSET in downloaded
+    if mode in ("missing_asset", "missing_digest", "stale_timestamp"):
+        assert workspace.SNAPSHOT_ASSET not in downloaded
+    else:
+        assert workspace.SNAPSHOT_ASSET in downloaded
+
+
+@pytest.mark.parametrize("corrupt_kind", ["bad_gzip", "invalid_json", "nan_value", "bad_rank", "oversized"])
+def test_corrupt_snapshot_payload_is_rejected_and_falls_back_safely(tmp_path, monkeypatch, corrupt_kind):
+    _frozen_clock(monkeypatch, NOW)
+    db_path = tmp_path / "src.db"
+    build_test_db(db_path)
+    db_gz_bytes = gzip.compress(db_path.read_bytes())
+
+    if corrupt_kind == "bad_gzip":
+        bad_snap = b"not-gzip-bytes"
+    elif corrupt_kind == "invalid_json":
+        bad_snap = gzip.compress(b"{broken-json")
+    elif corrupt_kind == "nan_value":
+        payload = json.dumps(saved()).replace('"next_day_score": 80', '"next_day_score": NaN').encode()
+        bad_snap = gzip.compress(payload)
+    elif corrupt_kind == "bad_rank":
+        bad = saved()
+        bad["data"]["signals"][0]["candidate_rank"] = 4
+        bad_snap = gzip.compress(json.dumps(bad).encode())
+    else:
+        monkeypatch.setattr(workspace, "MAX_BYTES", 12_000)
+        monkeypatch.setattr(workspace, "SNAPSHOT_ASSET_BYTES", 12_000)
+        padded = saved()
+        padded["extra"] = "x" * 25_000
+        bad_snap = gzip.compress(json.dumps(padded).encode())
+
+    db_rel, models_rel = _make_release_payload(db_gz_bytes, None, bad_snap)
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel if tag == "db-latest" else models_rel)
+
+    # 1. With praecursor.db.gz available, corrupt snapshot falls back cleanly
+    def fallback_release_asset(url, path, limit):
+        if url == workspace.SNAPSHOT_ASSET:
+            path.write_bytes(bad_snap)
+        elif url == workspace.DATABASE_ASSET:
+            path.write_bytes(db_gz_bytes)
+        else:
+            raise HTTPError(url, 404, "Missing", {}, None)
+
+    monkeypatch.setattr(workspace, "release_asset", fallback_release_asset)
+    cache = tmp_path / "cache.json"
+    feed = workspace.WorkspaceFeed(cache)
+    view = feed.read()
+    assert view["source_mode"] == "Cloud snapshot"
+    assert [s["symbol"] for s in view["signals"]] == ["COMI"]
+
+    # 2. When DB fallback also fails, existing valid cache is preserved and never overwritten
+    prior_bytes = json.dumps(saved()).encode()
+    cache.write_bytes(prior_bytes)
+    feed2 = workspace.WorkspaceFeed(cache)
+    db_rel2, models_rel2 = _make_release_payload(db_gz_bytes, None, bad_snap)
+    db_rel2["assets"][0]["id"] = 9999
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel2 if tag == "db-latest" else models_rel2)
+
+    def both_bad(url, path, limit):
+        if url == workspace.SNAPSHOT_ASSET:
+            path.write_bytes(bad_snap)
+        else:
+            raise URLError("DB download unavailable")
+
+    monkeypatch.setattr(workspace, "release_asset", both_bad)
+    cached_view = feed2.read(allow_default_local_db=False)
+    assert cached_view["source_mode"] == "Cached cloud snapshot"
+    assert cached_view["sync_error_stage"] == "network_or_asset"
+    assert cache.read_bytes() == prior_bytes
+
+
+def test_workspace_cancelled_during_snapshot_download_does_not_fallback(tmp_path, monkeypatch):
+    _frozen_clock(monkeypatch, NOW)
+    snap_bytes = gzip.compress(json.dumps(saved()).encode())
+    db_rel, models_rel = _make_release_payload(b"db", None, snap_bytes)
+    monkeypatch.setattr(workspace, "_fetch_release", lambda tag: db_rel if tag == "db-latest" else models_rel)
+
+    downloaded = []
+
+    def cancel_on_snap(url, path, limit):
+        downloaded.append(url)
+        raise workspace.WorkspaceCancelled("cancelled")
+
+    monkeypatch.setattr(workspace, "release_asset", cancel_on_snap)
+    feed = workspace.WorkspaceFeed(tmp_path / "cache.json")
+    view = feed.read(allow_default_local_db=False)
+    assert downloaded == [workspace.SNAPSHOT_ASSET]
+    assert view["source_mode"] == "Unavailable"
+    assert view["sync_error_stage"] == "cancelled"

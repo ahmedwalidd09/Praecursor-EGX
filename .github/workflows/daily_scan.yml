@@ -122,6 +122,25 @@ jobs:
             echo "Database successfully persisted to 'db-latest' release."
           fi
 
+      - name: Build and Publish Pre-Projected Workspace Snapshot
+        if: always() && steps.database.outcome == 'success' && inputs.dry_run_telegram != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: "src"
+        run: |
+          if [ -f "database/backup.db" ]; then
+            echo "Building pre-projected workspace snapshot..."
+            python tools/build_workspace_snapshot.py \
+              --database database/backup.db \
+              --validation-dir reports \
+              --output database/workspace-snapshot.json.gz \
+              --db-archive database/praecursor.db.gz \
+              --models-archive data/model-state.zip
+            echo "Compressed workspace snapshot size: $(ls -lh database/workspace-snapshot.json.gz | awk '{print $5}')"
+            gh release upload db-latest database/workspace-snapshot.json.gz --clobber
+            echo "Pre-projected workspace snapshot persisted to 'db-latest' release."
+          fi
+
       - name: Upload Daily Reports & Telemetry Artifacts
         if: always()
         uses: actions/upload-artifact@v4

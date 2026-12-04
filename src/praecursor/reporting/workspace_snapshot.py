@@ -3,7 +3,9 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import gzip
 from hashlib import file_digest
+import io
 import json
+import logging
 import math
 from pathlib import Path, PurePosixPath
 import sqlite3
@@ -20,15 +22,19 @@ from praecursor.data.canonical import select_candle
 from praecursor.reporting.overview import overview
 from praecursor.reporting.snapshot_transport import GitHubAssetRedirect, open_with_retry
 
+_LOG = logging.getLogger("praecursor.reporting.workspace_snapshot")
+
 REPO = "ahmedwalidd09/Praecursor-EGX"
 RELEASE_ROOT = f"https://github.com/{REPO}/releases/download"
 DATABASE_ASSET = f"{RELEASE_ROOT}/db-latest/praecursor.db.gz"
+SNAPSHOT_ASSET = f"{RELEASE_ROOT}/db-latest/workspace-snapshot.json.gz"
 VALIDATION_ASSET = f"{RELEASE_ROOT}/models-latest/model-state.zip"
 DATABASE_BYTES = 96 * 1024 * 1024
 VALIDATION_ASSET_BYTES = 48 * 1024 * 1024
 REPORT_MEMBER_BYTES = 256 * 1024
 UNCOMPRESSED_BYTES = 384 * 1024 * 1024
 MAX_BYTES = 4_000_000
+SNAPSHOT_ASSET_BYTES = MAX_BYTES
 MAX_SIGNALS = 500
 MAX_HISTORY = 1500
 MAX_CHART_SYMBOLS = 40
@@ -355,39 +361,77 @@ def release_asset(url, path, limit):
         copy_bounded(response, output, limit, monotonic() + 120)
 
 
-def _fetch_release_asset(tag, expected_url, max_bytes):
+def _fetch_release(tag):
     request = Request(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}",
                       headers={"Accept": "application/vnd.github+json", "User-Agent": "Praecursor-EGX workspace"})
     with open_with_retry(request, timeout=10) as response:
         payload = response.read(128 * 1024 + 1)
     if len(payload) > 128 * 1024:
         raise ValueError("Workspace release metadata exceeded limits")
-    asset = next(a for a in json.loads(payload)["assets"] if a["browser_download_url"] == expected_url)
+    return json.loads(payload)
+
+
+def _select_release_asset(release, expected_url, max_bytes):
+    asset = next(a for a in release["assets"] if a["browser_download_url"] == expected_url)
     if not 0 < asset["size"] <= max_bytes:
         raise ValueError("Cloud release asset exceeds download limit")
     return str(asset["id"]), stamp(asset["updated_at"]), asset.get("digest")
 
 
+def _fetch_release_asset(tag, expected_url, max_bytes):
+    return _select_release_asset(_fetch_release(tag), expected_url, max_bytes)
+
+
 def asset_metadata():
-    db_id, db_updated, db_digest = _fetch_release_asset("db-latest", DATABASE_ASSET, DATABASE_BYTES)
+    db_release = _fetch_release("db-latest")
+    db_id, db_updated, db_digest = _select_release_asset(db_release, DATABASE_ASSET, DATABASE_BYTES)
+    try:
+        snap_id, snap_updated, snap_digest = _select_release_asset(db_release, SNAPSHOT_ASSET, SNAPSHOT_ASSET_BYTES)
+        snapshot_meta = {"id": snap_id, "updated_at": snap_updated.isoformat(), "digest": snap_digest}
+    except (KeyError, TypeError, ValueError, StopIteration):
+        snapshot_meta = None
     try:
         m_id, m_updated, m_digest = _fetch_release_asset("models-latest", VALIDATION_ASSET, VALIDATION_ASSET_BYTES)
         models_part = f"models:{m_id}:{m_updated.isoformat()}"
+        models_updated_at = m_updated.isoformat()
         as_of = max(db_updated, m_updated)
     except (OSError, ValueError, KeyError, StopIteration, json.JSONDecodeError):
         models_part = "models:unavailable"
         m_digest = None
+        models_updated_at = None
         as_of = db_updated
     identity = f"db:{db_id}:{db_updated.isoformat()}|{models_part}"
-    return identity, as_of, {"db": db_digest, "models": m_digest}
+    return identity, as_of, {
+        "db": db_digest,
+        "models": m_digest,
+        "db_updated_at": db_updated.isoformat(),
+        "models_updated_at": models_updated_at,
+        "snapshot": snapshot_meta,
+    }
 
 
-def _verify_digest(path, digest):
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_sha256_digest(digest):
+    return (
+        isinstance(digest, str)
+        and digest.startswith("sha256:")
+        and len(digest) == 71
+        and all(ch in _HEX_CHARS for ch in digest[7:])
+    )
+
+
+def _verify_digest(path, digest, *, required=False):
     if not digest:
+        if required:
+            raise ValueError("Cloud release digest missing from metadata")
         return
+    if required and not _is_sha256_digest(digest):
+        raise ValueError("Cloud release digest format invalid")
     with path.open("rb") as binary:
         observed = "sha256:" + file_digest(binary, "sha256").hexdigest()
-    if observed != digest:
+    if observed != digest.lower():
         raise ValueError("Cloud release digest does not match metadata")
 
 
@@ -407,7 +451,59 @@ def _safe_zip_member(archive, member):
     return raw
 
 
-def cloud_projection(as_of, identity, digest, previous=None):
+def cloud_snapshot_projection(as_of, identity, digest, previous=None, *, now=None):
+    if not isinstance(digest, dict):
+        return None
+    snap_meta = digest.get("snapshot")
+    if not isinstance(snap_meta, dict):
+        return None
+    snap_digest = snap_meta.get("digest")
+    if not _is_sha256_digest(snap_digest):
+        raise ValueError("Pre-projected workspace snapshot SHA-256 digest missing or invalid")
+    snap_updated = stamp(snap_meta["updated_at"])
+    required_freshness = as_of
+    if digest.get("db_updated_at"):
+        required_freshness = max(required_freshness, stamp(digest["db_updated_at"]))
+    if digest.get("models_updated_at"):
+        required_freshness = max(required_freshness, stamp(digest["models_updated_at"]))
+    if snap_updated < required_freshness:
+        raise ValueError("Pre-projected workspace snapshot is stale relative to release assets")
+
+    with TemporaryDirectory(prefix="praecursor-snap-", ignore_cleanup_errors=True) as directory:
+        compressed = Path(directory) / "workspace-snapshot.json.gz"
+        release_asset(SNAPSHOT_ASSET, compressed, SNAPSHOT_ASSET_BYTES)
+        _verify_digest(compressed, snap_digest, required=True)
+        buf = io.BytesIO()
+        with gzip.open(compressed, "rb") as packed:
+            copy_bounded(packed, buf, MAX_BYTES, monotonic() + 30)
+        check_now = now if now is not None else datetime.now(timezone.utc)
+        state = decode(buf.getvalue(), check_now)
+
+    if "source_digests" in state and state["source_digests"] is not None:
+        source_digests = state["source_digests"]
+        if not isinstance(source_digests, dict):
+            raise ValueError("Invalid snapshot source_digests metadata")
+        if (
+            digest.get("db")
+            and source_digests.get("db")
+            and str(source_digests["db"]).lower() != str(digest["db"]).lower()
+        ):
+            raise ValueError("Pre-projected workspace snapshot DB digest mismatch")
+        if (
+            digest.get("models")
+            and source_digests.get("models")
+            and str(source_digests["models"]).lower() != str(digest["models"]).lower()
+        ):
+            raise ValueError("Pre-projected workspace snapshot models digest mismatch")
+
+    state["asset_identity"] = identity
+    state = validate(state, check_now)
+    if previous is not None and not advances(state, previous):
+        raise ValueError("Pre-projected workspace snapshot did not advance cached sessions")
+    return state
+
+
+def _cloud_database_projection(as_of, identity, digest, previous=None):
     db_digest = digest.get("db") if isinstance(digest, dict) else digest
     models_digest = digest.get("models") if isinstance(digest, dict) else None
     partial_failures = []
@@ -447,6 +543,20 @@ def cloud_projection(as_of, identity, digest, previous=None):
             partial_failures.append("Model validation metadata unavailable")
         _check_cancelled()
         return projection(database, path, as_of, identity, partial_failures=partial_failures)
+
+
+def cloud_projection(as_of, identity, digest, previous=None):
+    if isinstance(digest, dict) and digest.get("snapshot") is not None:
+        try:
+            snap = cloud_snapshot_projection(as_of, identity, digest, previous=previous)
+            if snap is not None:
+                _LOG.info("Loaded pre-projected workspace snapshot")
+                return snap
+        except WorkspaceCancelled:
+            raise
+        except (OSError, EOFError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            _LOG.warning("Pre-projected workspace snapshot rejected (%s); falling back to praecursor.db.gz", exc)
+    return _cloud_database_projection(as_of, identity, digest, previous=previous)
 
 
 def atomic_write(path, token):

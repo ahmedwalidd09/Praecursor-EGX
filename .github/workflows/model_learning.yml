@@ -61,6 +61,19 @@ jobs:
           python tools/database_state.py backup
           gzip -c database/backup.db > database/praecursor.db.gz
           gh release upload db-latest database/praecursor.db.gz --clobber
+      - name: Build and Publish Pre-Projected Workspace Snapshot
+        run: |
+          if gh release download models-latest --pattern model-state.zip --dir data --clobber; then
+            python tools/model_state.py restore
+          fi
+          python tools/build_workspace_snapshot.py \
+            --database database/backup.db \
+            --validation-dir reports \
+            --output database/workspace-snapshot.json.gz \
+            --db-archive database/praecursor.db.gz \
+            --models-archive data/model-state.zip
+          echo "Compressed workspace snapshot size: $(ls -lh database/workspace-snapshot.json.gz | awk '{print $5}')"
+          gh release upload db-latest database/workspace-snapshot.json.gz --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: published-learning-samples
@@ -106,7 +119,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: Install Training Dependencies
-        run: pip install pandas numpy scipy scikit-learn xgboost lightgbm joblib tzdata
+        run: pip install pandas numpy scipy scikit-learn xgboost lightgbm joblib tzdata beautifulsoup4
       - uses: actions/download-artifact@v4
         with:
           name: published-learning-samples
@@ -123,6 +136,20 @@ jobs:
         run: |
           python tools/model_state.py pack
           gh release upload models-latest data/model-state.zip --clobber
+      - name: Refresh Pre-Projected Workspace Snapshot With Updated Validation
+        run: |
+          mkdir -p database
+          gh release download db-latest --pattern praecursor.db.gz --dir database --clobber
+          gunzip -kc database/praecursor.db.gz > database/praecursor.db
+          python tools/database_state.py check
+          python tools/build_workspace_snapshot.py \
+            --database database/praecursor.db \
+            --validation-dir reports \
+            --output database/workspace-snapshot.json.gz \
+            --db-archive database/praecursor.db.gz \
+            --models-archive data/model-state.zip
+          echo "Compressed workspace snapshot size: $(ls -lh database/workspace-snapshot.json.gz | awk '{print $5}')"
+          gh release upload db-latest database/workspace-snapshot.json.gz --clobber
       - uses: actions/upload-artifact@v4
         if: always()
         with:

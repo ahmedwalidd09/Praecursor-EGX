@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -79,10 +80,12 @@ class ResearchPage(QWidget):
         perf_tab = QWidget()
         perf_scroll = QScrollArea()
         perf_scroll.setWidgetResizable(True)
+        perf_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         perf_scroll.setFrameShape(QFrame.Shape.NoFrame)
         perf_wrap = QWidget()
+        perf_wrap.setMinimumWidth(0)
         perf_layout = QVBoxLayout(perf_wrap)
-        perf_layout.setContentsMargins(8, 12, 8, 8)
+        perf_layout.setContentsMargins(8, 12, 12, 8)
         perf_layout.setSpacing(12)
 
         kpi_row = QHBoxLayout()
@@ -103,6 +106,7 @@ class ResearchPage(QWidget):
         self._perf_basis_label = QLabel("Research performance waiting for snapshot...")
         self._perf_basis_label.setProperty("role", "secondary")
         self._perf_basis_label.setWordWrap(True)
+        self._perf_basis_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         perf_layout.addWidget(self._perf_basis_label)
 
         self._policy_table = QTableWidget(0, 7)
@@ -156,10 +160,12 @@ class ResearchPage(QWidget):
         exp_tab = QWidget()
         exp_scroll = QScrollArea()
         exp_scroll.setWidgetResizable(True)
+        exp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         exp_scroll.setFrameShape(QFrame.Shape.NoFrame)
         exp_wrap = QWidget()
+        exp_wrap.setMinimumWidth(0)
         exp_layout = QVBoxLayout(exp_wrap)
-        exp_layout.setContentsMargins(8, 12, 8, 8)
+        exp_layout.setContentsMargins(8, 12, 12, 8)
         exp_layout.setSpacing(12)
 
         banner = QFrame()
@@ -168,12 +174,15 @@ class ResearchPage(QWidget):
         b_layout.setContentsMargins(14, 10, 14, 10)
         b_title = QLabel("Experimental Shadow Zone — Does Not Alter Active Production Scoring")
         b_title.setProperty("role", "sectionTitle")
+        b_title.setWordWrap(True)
+        b_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         b_desc = QLabel(
             "All metrics below reflect shadow studies (`indicator-study-v1`, adaptive excursion levels, "
             "and registered shadow experiments). Active Top-5 shortlist rankings remain unchanged."
         )
         b_desc.setProperty("role", "secondary")
         b_desc.setWordWrap(True)
+        b_desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         b_layout.addWidget(b_title)
         b_layout.addWidget(b_desc)
         exp_layout.addWidget(banner)
@@ -181,6 +190,7 @@ class ResearchPage(QWidget):
         self._indicator_summary = QLabel("Indicator study metadata not present in current snapshot.")
         self._indicator_summary.setProperty("role", "secondary")
         self._indicator_summary.setWordWrap(True)
+        self._indicator_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         exp_layout.addWidget(self._indicator_summary)
 
         self._indicator_table = QTableWidget(0, 7)
@@ -196,6 +206,7 @@ class ResearchPage(QWidget):
         self._adaptive_summary = QLabel("Adaptive level shadow study metadata not present in current snapshot.")
         self._adaptive_summary.setProperty("role", "secondary")
         self._adaptive_summary.setWordWrap(True)
+        self._adaptive_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         exp_layout.addWidget(self._adaptive_summary)
 
         self._adaptive_table = QTableWidget(0, 6)

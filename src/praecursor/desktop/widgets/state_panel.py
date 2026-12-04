@@ -76,16 +76,19 @@ def build_metric_card(title: str, value: str, subtitle: str = "") -> tuple[QFram
     title_lbl = QLabel(title)
     title_lbl.setProperty("role", "muted")
     title_lbl.setWordWrap(True)
+    title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     layout.addWidget(title_lbl)
 
     value_lbl = QLabel(value)
     value_lbl.setProperty("role", "kpi")
     value_lbl.setWordWrap(True)
+    value_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     value_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     layout.addWidget(value_lbl)
 
     sub_lbl = QLabel(subtitle)
     sub_lbl.setProperty("role", "secondary")
     sub_lbl.setWordWrap(True)
+    sub_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     layout.addWidget(sub_lbl)
     return card, value_lbl, sub_lbl

@@ -177,6 +177,44 @@ QScrollArea, QScrollArea > QWidget > QWidget {{
     background-color: transparent;
     border: 0;
 }}
+QScrollBar:vertical {{
+    width: 10px;
+    background: {c["surface"]};
+    border: 0;
+    margin: 0;
+}}
+QScrollBar::handle:vertical {{
+    background: {c["divider"]};
+    border-radius: 4px;
+    min-height: 28px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {c["control_border"]};
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+    height: 0px;
+    background: transparent;
+}}
+QScrollBar:horizontal {{
+    height: 10px;
+    background: {c["surface"]};
+    border: 0;
+    margin: 0;
+}}
+QScrollBar::handle:horizontal {{
+    background: {c["divider"]};
+    border-radius: 4px;
+    min-width: 28px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {c["control_border"]};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+    width: 0px;
+    background: transparent;
+}}
 QFrame#RailFrame {{
     background-color: {c["navigation_background"]};
     border-right: 1px solid {c["divider"]};

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -52,10 +53,12 @@ class CandidateDetailPanel(QFrame):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(self.scroll)
 
         body = QWidget()
+        body.setMinimumWidth(0)
         self._layout = QVBoxLayout(body)
         self._layout.setContentsMargins(16, 14, 16, 14)
         self._layout.setSpacing(12)
@@ -70,6 +73,7 @@ class CandidateDetailPanel(QFrame):
         self.company_label = QLabel("Choose a row in the table to inspect signal evidence and levels.")
         self.company_label.setProperty("role", "secondary")
         self.company_label.setWordWrap(True)
+        self.company_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head_col.addWidget(self.symbol_label)
         head_col.addWidget(self.company_label)
         head_row.addLayout(head_col, 1)
@@ -101,11 +105,15 @@ class CandidateDetailPanel(QFrame):
         # Section B: Active Plan Levels Grid
         self.plan_title = QLabel("Active Plan Levels (Verified Policy)")
         self.plan_title.setProperty("role", "sectionTitle")
+        self.plan_title.setWordWrap(True)
+        self.plan_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.plan_title)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         self._kv: dict[str, QLabel] = {}
         self._key_labels: dict[str, QLabel] = {}
         fields = [
@@ -122,8 +130,12 @@ class CandidateDetailPanel(QFrame):
             r, c = divmod(idx, 2)
             k_lbl = QLabel(title)
             k_lbl.setProperty("role", "muted")
+            k_lbl.setWordWrap(True)
+            k_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             v_lbl = QLabel("—")
             v_lbl.setProperty("mono", True)
+            v_lbl.setWordWrap(True)
+            v_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             v_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             grid.addWidget(k_lbl, r * 2, c)
             grid.addWidget(v_lbl, r * 2 + 1, c)
@@ -134,39 +146,51 @@ class CandidateDetailPanel(QFrame):
         # Section C: Model Scores & Calibration
         self.scores_title = QLabel("Scores & Model Calibration")
         self.scores_title.setProperty("role", "sectionTitle")
+        self.scores_title.setWordWrap(True)
+        self.scores_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.scores_title)
         self.scores_body = QLabel("—")
         self.scores_body.setProperty("role", "secondary")
         self.scores_body.setWordWrap(True)
+        self.scores_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.scores_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._layout.addWidget(self.scores_body)
 
         # Section D: Selection & Exclusion Rationale
         self.reasons_title = QLabel("Selection Evidence & Eligibility")
         self.reasons_title.setProperty("role", "sectionTitle")
+        self.reasons_title.setWordWrap(True)
+        self.reasons_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.reasons_title)
         self.reasons_body = QLabel("—")
         self.reasons_body.setProperty("role", "secondary")
         self.reasons_body.setWordWrap(True)
+        self.reasons_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.reasons_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._layout.addWidget(self.reasons_body)
 
         # Section E: Shadow / Experimental Adaptive Plan Comparison
         self.shadow_title = QLabel("Experimental Shadow Levels (Unpromoted)")
         self.shadow_title.setProperty("role", "sectionTitle")
+        self.shadow_title.setWordWrap(True)
+        self.shadow_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.shadow_title)
         self.shadow_body = QLabel("—")
         self.shadow_body.setProperty("role", "secondary")
         self.shadow_body.setWordWrap(True)
+        self.shadow_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.shadow_body)
 
         # Section F: Data Quality & Session Audit
         self.audit_title = QLabel("Data Quality & Session Provenance")
         self.audit_title.setProperty("role", "sectionTitle")
+        self.audit_title.setWordWrap(True)
+        self.audit_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.audit_title)
         self.audit_body = QLabel("—")
         self.audit_body.setProperty("role", "muted")
         self.audit_body.setWordWrap(True)
+        self.audit_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._layout.addWidget(self.audit_body)
         self._layout.addStretch(1)
 

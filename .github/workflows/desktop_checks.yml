@@ -3,6 +3,8 @@ name: Desktop Verification CI
 on:
   push:
     branches: [main]
+    tags:
+      - "v*.*.*"
     paths:
       - "pyproject.toml"
       - "src/praecursor/desktop/**"
@@ -30,6 +32,11 @@ on:
 jobs:
   desktop-build-and-test:
     runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      app_version: ${{ steps.package_release.outputs.app_version }}
+      zip_name: ${{ steps.package_release.outputs.zip_name }}
     env:
       QT_QPA_PLATFORM: offscreen
       PRAECURSOR_ALLOW_MULTI: "1"
@@ -137,6 +144,32 @@ jobs:
               $proc.WaitForExit(3000) | Out-Null
             }
           }
+      - name: Package Windows release zip and checksums
+        id: package_release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Version = (& .\.venv-desktop\Scripts\python.exe -c "from praecursor.desktop import app_version; print(app_version())").Trim()
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$Version") {
+            throw "Git tag '$($env:GITHUB_REF_NAME)' does not match pyproject.toml version 'v$Version'"
+          }
+          $DistDir = Join-Path $PWD "dist\Praecursor"
+          $TopNotices = Join-Path $DistDir "THIRD_PARTY_NOTICES.txt"
+          $SrcNotices = Join-Path $PWD "packaging\desktop\THIRD_PARTY_NOTICES.txt"
+          if ((-not (Test-Path $TopNotices)) -and (Test-Path $SrcNotices)) {
+            Copy-Item -Path $SrcNotices -Destination $TopNotices -Force
+          }
+          $ReleaseDir = Join-Path $PWD "dist\release"
+          New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+          $ZipName = "Praecursor-v$Version-win64.zip"
+          $ZipPath = Join-Path $ReleaseDir $ZipName
+          Compress-Archive -Path $DistDir -DestinationPath $ZipPath -Force
+          $ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $ExeHash = (Get-FileHash -Path (Join-Path $DistDir "Praecursor.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+          $SumsPath = Join-Path $ReleaseDir "SHA256SUMS.txt"
+          Set-Content -Path $SumsPath -Value @("$ZipHash  $ZipName", "$ExeHash  Praecursor/Praecursor.exe") -Encoding UTF8
+          Write-Output "app_version=$Version" >> $env:GITHUB_OUTPUT
+          Write-Output "zip_name=$ZipName" >> $env:GITHUB_OUTPUT
       - name: Upload portable Windows desktop artifact
         uses: actions/upload-artifact@v4
         with:
@@ -145,3 +178,36 @@ jobs:
             dist/Praecursor/**
             packaging/desktop/THIRD_PARTY_NOTICES.txt
           retention-days: 30
+      - name: Upload Windows release zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: praecursor-windows-release-zip-${{ github.sha }}
+          path: |
+            dist/release/Praecursor-v*-win64.zip
+            dist/release/SHA256SUMS.txt
+          retention-days: 30
+
+  publish-windows-release:
+    needs: [desktop-build-and-test]
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release zip artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: praecursor-windows-release-zip-${{ github.sha }}
+          path: release-assets
+      - name: Publish tagged Windows release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -lh release-assets
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/*.zip release-assets/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" release-assets/*.zip release-assets/SHA256SUMS.txt --title "Praecursor $TAG" --generate-notes
+          fi

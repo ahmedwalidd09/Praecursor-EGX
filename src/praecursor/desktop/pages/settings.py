@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -52,12 +53,14 @@ class SettingsPage(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll)
 
         body = QWidget()
+        body.setMinimumWidth(0)
         root = QVBoxLayout(body)
-        root.setContentsMargins(0, 0, 4, 8)
+        root.setContentsMargins(0, 0, 12, 8)
         root.setSpacing(14)
         scroll.setWidget(body)
 
@@ -69,6 +72,8 @@ class SettingsPage(QWidget):
         app_l.setSpacing(10)
         h1 = QLabel("Appearance & Accessibility")
         h1.setProperty("role", "sectionTitle")
+        h1.setWordWrap(True)
+        h1.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         app_l.addWidget(h1)
 
         row1 = QHBoxLayout()
@@ -114,10 +119,14 @@ class SettingsPage(QWidget):
         data_l.setSpacing(10)
         h2 = QLabel("Data Sync & Local Cache")
         h2.setProperty("role", "sectionTitle")
+        h2.setWordWrap(True)
+        h2.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         data_l.addWidget(h2)
 
         loc_lbl = QLabel(f"Local data directory: {app_data_dir()}")
         loc_lbl.setProperty("mono", True)
+        loc_lbl.setWordWrap(True)
+        loc_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         loc_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         data_l.addWidget(loc_lbl)
 
@@ -153,6 +162,8 @@ class SettingsPage(QWidget):
         n_l.setSpacing(8)
         h3 = QLabel("Desktop Notifications (Opt-In)")
         h3.setProperty("role", "sectionTitle")
+        h3.setWordWrap(True)
+        h3.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         n_l.addWidget(h3)
 
         self.notif_enabled = QCheckBox("Enable local desktop notifications while app is open")
@@ -176,11 +187,14 @@ class SettingsPage(QWidget):
         s_l.setSpacing(8)
         h4 = QLabel("Device Authorization & Support Export")
         h4.setProperty("role", "sectionTitle")
+        h4.setWordWrap(True)
+        h4.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         s_l.addWidget(h4)
 
         node_lbl = QLabel(f"Authorized Workstation Node ID: {get_short_node_id()} (raw tokens & DBs excluded from support exports)")
         node_lbl.setProperty("role", "secondary")
         node_lbl.setWordWrap(True)
+        node_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         s_l.addWidget(node_lbl)
 
         bundle_btn = QPushButton("Preview && Export Redacted Support Bundle...")
@@ -196,6 +210,8 @@ class SettingsPage(QWidget):
         a_l.setSpacing(6)
         h5 = QLabel(f"About {APP_NAME} Desktop")
         h5.setProperty("role", "sectionTitle")
+        h5.setWordWrap(True)
+        h5.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         a_l.addWidget(h5)
 
         try:
@@ -210,6 +226,7 @@ class SettingsPage(QWidget):
         )
         about_body.setProperty("role", "secondary")
         about_body.setWordWrap(True)
+        about_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         a_l.addWidget(about_body)
         root.addWidget(about_card)
         root.addStretch(1)

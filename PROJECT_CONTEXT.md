@@ -1,56 +1,50 @@
 # Praecursor-EGX: Project Context & Architecture
 
-**Welcome to Praecursor-EGX!** If you are a new AI agent reading this, this document contains everything you need to know about the architecture, workflows, and machine learning pipelines of this project.
+Praecursor-EGX is an automated Egyptian Exchange (EGX) market scanner, multi-source price consensus engine, conservative ML challenger pipeline, GitHub Actions automation suite, and native Windows desktop research workbench (`Praecursor.exe`, `v0.5.0`).
 
-## Project Overview
-Praecursor-EGX is an automated stock screener and machine learning analysis tool specifically designed for the **Egyptian Exchange (EGX)**. It analyzes technical indicators, filters out illiquid penny stocks, evaluates market regime, and predicts next-day breakouts using an XGBoost machine learning model.
-
-**Local Path:** `C:\Users\moody\.gemini\antigravity\scratch\Praecursor-EGX`
+- **Authoritative Local Repo**: `C:\Users\moody\Documents\Codex\Praecursor-EGX`
+- **Obsidian Knowledge Hub**: `C:\Users\moody\Documents\ObsidianVault\10 - Projects\Praecursor-EGX\Praecursor-EGX.md`
 
 ---
 
 ## Core Architecture
 
-### 1. Data Collection & Consensus Engine
-**Files:** `src/praecursor/workflows/scanner.py`, `src/praecursor/storage/price_cache.py`, `src/praecursor/consensus/engine.py`
-- Due to frequent data inaccuracies on TradingView for Egyptian stocks (e.g., returning only 1 bar or bizarre prices), the project uses a **Price Consensus Engine**.
-- When `run_scanner.py` is executed, it first hits TradingView. If the data quality is poor, the consensus engine cross-references Mubasher and Investing.com. 
-- If 2 out of 3 sources agree, the clean data is written back to the local `praecursor.db` (SQLite).
+### 1. Multi-Source Data Collection & Consensus Engine
+- **Modules**: `src/praecursor/workflows/scanner.py`, `src/praecursor/consensus/price_consensus.py`, `src/praecursor/data/canonical.py`, `src/praecursor/data/validation.py`
+- Collects and cross-checks EGX daily OHLCV bars and quote-currency evidence across **TradingView**, **StockAnalysis**, **Mubasher**, and official EGX disclosures.
+- Enforces `verified-egp-v1` shortlist eligibility (verified EGP quote agreement, price and turnover floors) while recording provider conflicts, zero-volume rows, and stale coverage explicitly in `praecursor.db`.
 
-### 2. Technical Indicators (EGX Optimized)
-**Directory:** `src/praecursor/scoring/`
-- The system calculates 20 technical indicators, including EGX-specific features:
-  - `AverageTurnoverIndicator` (Volume * Close) to filter out fake penny stock liquidity.
-  - `LimitUpIndicator` to detect stocks that closed on the 10% or 20% circuit breakers.
-- Indicators are aggregated by the `Analyzer` class inside `opportunity_score.py`.
+### 2. Scoring, Context & Price Plans (`FEATURE_VERSION = "3"`)
+- **Modules**: `src/praecursor/scoring/opportunity_score.py`, `src/praecursor/scoring/market_context.py`, `src/praecursor/scoring/next_day.py`, `src/praecursor/scoring/swing.py`, `src/praecursor/scoring/price_plan.py`
+- `OpportunityScorer` aggregates **55 `ScoreComponent` terms** (`MAX_SCORE = 170.0`) using honest daily-bar microstructure proxy labels (`Close-Range Volume Proxy`, `Volume/Range Proxy`, `Volume/Progress Proxy`, `Overhead Range Proxy`, `Daily Close Proxy`, `Volume Absorption Proxy`).
+- Active plans use `structure-atr-v2` (next session) and `swing-atr-v2` (20 sessions). Market regime and portfolio controls live in `scoring/market_context.py` and `analysis/paper_portfolio.py` (the older `regime.py` and `position_sizing.py` modules were removed).
 
-### 3. Market Regime (EGX30)
-**File:** `src/praecursor/scoring/regime.py`
-- To prevent the scanner from recommending long breakouts during market crashes, it uses a Hidden Markov Model (HMM) to detect the current EGX30 market regime.
-- It uses `COMI.CA` (Commercial International Bank) as a high-weight proxy for the EGX30 index.
-- If the regime is `Bear`, breakout AI scores are heavily penalized.
+### 3. Machine Learning Challengers & Maturity Gates
+- **Modules**: `src/praecursor/ml/features.py`, `src/praecursor/ml/validation.py`, `src/praecursor/ml/rolling.py`, `tools/retrain_models.py`, `tools/export_learning_samples.py`
+- Feature contract: `FEATURE_VERSION = "3"` (**35 synchronized features**).
+- Challenger promotion requires chronological, maturity-purged validation (`40` mature sessions for initial holdout / `indicator-study-v1`, `60` resolved prospective paired sessions for filter/adaptive/disclosure trials, and `140` mature sessions + 3 rolling splits for live model promotion). Shadow experiments never alter live rankings.
 
-### 4. Machine Learning Model (XGBoost)
-**Files:** `src/praecursor/scoring/next_day.py`, `tools/retrain_models.py`
-- The core prediction engine is an XGBoost model that evaluates the 20 technical features to predict a `next_day_hit` (a successful next-day breakout).
-- **Continuous Learning:** The model is retrained locally by running `python tools/retrain_models.py`. This script extracts verified historical data and accuracy outcomes straight from `praecursor.db`, ensuring the model is trained on the exact features it predicts on.
+### 4. Cloud Automation (`GitHub Actions` + `db-latest` / `models-latest`)
+- **Workflows**: `.github/workflows/daily_scan.yml`, `model_learning.yml`, `disclosures.yml`, `news.yml`, `weekly_review.yml`, `automation_watchdog.yml`, `automation_alerts.yml`, `ci.yml`, `desktop_checks.yml`.
+- Runs autonomously on GitHub-hosted runners (`automation.md`), persists durable state to GitHub Releases (`db-latest`, `models-latest`), and dispatches Telegram briefings and per-symbol charts with separate delivery receipts.
 
-### 5. Accuracy Tracking & Reporting
-**Files:** `src/praecursor/analysis/accuracy_tracker.py`, `src/praecursor/cli/dashboard.py`
-- **Hit/Miss Logic:** A stock is marked as a `HIT` if it reaches its mathematical target (1.5x ATR) OR achieves a solid intraday gain of ≥2.5% the next day.
-- **Dashboard:** A local HTML dashboard is generated at `reports/dashboard.html` and served on `http://127.0.0.1:8000`.
+### 5. Native Windows Desktop Application (`Praecursor.exe` v0.5.0)
+- **Package**: `src/praecursor/desktop/` (`app.py`, `main_window.py`, `controllers/workspace.py`, `services/`, `pages/`, `widgets/`) + `src/praecursor/reporting/workspace_snapshot.py` + `src/praecursor/security/access_gate.py`.
+- Pure **PySide6 / Qt 6 Widgets** (no Chromium/WebEngine, no local HTTP server, no PyTorch/XGBoost/LightGBM).
+- Consumes cloud release assets read-only via `WorkspaceFeed` + `workspace_snapshot.decode()`, caches under `%LOCALAPPDATA%\Praecursor\`, enforces hardware-bound `whitelist.lic` authorization, and renders 7 workspaces (`Overview`, `Candidates`, `Prediction History`, `Research`, `News`, `Operations`, `Settings`) with an `#E5E5E5` `QPainter` candlestick+volume chart.
 
 ---
 
-## Daily Workflow
-1. The user has a `Daily Praecursor Update.bat` on their desktop.
-2. It starts the local dashboard server.
-3. It runs `python tools/run_scanner.py` (which fetches data, cleans it, scores it, and generates the reports).
-4. It runs `python tools/retrain_models.py` to instantly feed the daily hits/misses back into the XGBoost algorithm.
-5. It opens the dashboard.
+## Verification & Packaging Commands
 
-## Next Steps / Directives for AI Agents
-If you are tasked with modifying this project:
-- **DO NOT** modify the XGBoost dimensions in `next_day.py` without also updating `tools/retrain_models.py`.
-- **ALWAYS** test new features by running the retraining script first to ensure dimensions align.
-- **PRIORITIZE** accuracy and data integrity over UI cosmetics.
+```powershell
+# Desktop unit, UIA accessibility, chart, and contract tests
+.\.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v
+
+# Engine test suite
+python -m pytest tests --ignore=tests/desktop -q
+
+# Build & install native Windows desktop bundle
+powershell -ExecutionPolicy Bypass -File .\tools\build_desktop.ps1
+powershell -ExecutionPolicy Bypass -File .\tools\install_desktop.ps1
+```

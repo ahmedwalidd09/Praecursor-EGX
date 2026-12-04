@@ -20,6 +20,8 @@ logs/
 *.log
 
 # Secrets & Credentials
+.env
+.env.*
 config/telegram.json
 *.lic
 data/*.lic
@@ -50,3 +52,13 @@ data/news-local-headlines.json
 
 data/workspace.key
 data/workspace-cache.json
+
+# Agent runtime artifacts (keep workspace skills and rules)
+.agents/*
+!.agents/skills/
+!.agents/rules/
+
+# Local scratch outputs
+debug_out.txt
+test_out.txt
+test_results*.txt

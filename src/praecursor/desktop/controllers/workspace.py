@@ -105,6 +105,8 @@ class WorkspaceController(QObject):
         self.refresh_news(force=force)
 
     def refresh_workspace(self, *, force: bool = False) -> None:
+        if not self._closing and hasattr(self.workspace_service, "reset_cancel"):
+            self.workspace_service.reset_cancel()
         self._start_task("workspace", force, lambda: self.workspace_service.fetch_snapshot(force=force))
 
     def refresh_news(self, *, force: bool = False) -> None:
@@ -172,7 +174,9 @@ class WorkspaceController(QObject):
             self.operations_service.cache_path.unlink(missing_ok=True)
 
     def shutdown(self, timeout_ms: int = 2500) -> None:
-        """Stop timers and wait cleanly for worker pool tasks before exit."""
+        """Stop timers, cancel active downloads, and wait cleanly for worker pool tasks before exit."""
         self._closing = True
         self._auto_timer.stop()
+        if hasattr(self.workspace_service, "cancel"):
+            self.workspace_service.cancel()
         self._pool.waitForDone(timeout_ms)

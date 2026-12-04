@@ -33,16 +33,30 @@ def contains_arabic(text: str | None) -> bool:
     return any("\u0600" <= ch <= "\u06FF" or "\u0750" <= ch <= "\u077F" for ch in text)
 
 
+_SUMMARY_KIND_LABELS = {
+    "extracted_facts": "Official notice facts",
+    "official_excerpt": "Official notice excerpt",
+    "official_title_only": "Official notice — title only",
+    "personal_rss_excerpt": "Publisher excerpt — stored on this device",
+    "personal_rss_headline": "Publisher headline — stored on this device",
+    "cloud_topic_index": "Cloud topic / link index",
+}
+
+
 def classify_summary_origin(item: dict[str, Any]) -> str:
-    """Distinguish local AI enrichment vs cloud summaries vs publisher snippets."""
+    """Classify news summary provenance directly from the producer's `summary_kind`."""
+    kind = str(item.get("summary_kind") or "").strip().lower()
+    if kind in _SUMMARY_KIND_LABELS:
+        return _SUMMARY_KIND_LABELS[kind]
     if item.get("local_enriched"):
-        return "Local AI summary"
-    kind = str(item.get("summary_kind") or "").lower()
-    if "cloud" in kind or "release" in kind:
-        return "Cloud feed summary"
-    if item.get("summary") or item.get("summary_ar"):
-        return "Cloud feed summary"
-    return "Publisher headline / snippet"
+        if item.get("summary") or item.get("summary_ar"):
+            return "Publisher excerpt — stored on this device"
+        return "Publisher headline — stored on this device"
+    if str(item.get("source") or "").lower() == "egx" or str(item.get("source_kind") or "").lower() == "official_disclosure":
+        return "Official notice excerpt" if (item.get("summary") or item.get("summary_ar")) else "Official notice — title only"
+    if item.get("url"):
+        return "Cloud topic / link index"
+    return "Summary unavailable"
 
 
 class NewsDataService:
@@ -56,11 +70,12 @@ class NewsDataService:
         if not self.cache_path.is_file():
             return None
         try:
-            raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            from praecursor.collectors.news import MAX_SNAPSHOT, load_snapshot
+
+            with self.cache_path.open("rb") as handle:
+                raw = load_snapshot(handle.read(MAX_SNAPSHOT + 1))
         except Exception as exc:
-            _LOG.warning("Cached news feed unreadable: %s", exc)
-            return None
-        if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+            _LOG.warning("Cached news feed unreadable or invalid: %s", exc)
             return None
         data = dict(raw)
         data["status"] = "cached"
@@ -85,7 +100,12 @@ class NewsDataService:
     def clear_cache(self) -> None:
         if self.cache_path.exists():
             self.cache_path.unlink(missing_ok=True)
+        local_cache = self.cache_path.with_name("news-local-headlines.json")
+        if local_cache.exists():
+            local_cache.unlink(missing_ok=True)
         if self._feed is not None:
             with self._feed.lock:
-                self._feed.state = None
+                self._feed.snapshot = None
+                self._feed.headlines = {}
+                self._feed.headline_sources = {}
                 self._feed.next_check = 0

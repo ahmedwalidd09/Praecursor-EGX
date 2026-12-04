@@ -1,35 +1,54 @@
 # Praecursor Native Desktop Implementation Ledger
 
-Status: **Complete (Phases 0–5 verified)**
+Status: **Accepted Locally (Desktop + Engine + Packaged Verification Passed; CI Artifact Pending Push)**
 Target Version: `0.5.0`
+Base Commit: `850c1f9` (+ release acceptance fixes in working tree)
 
 ## Delivered Artifacts
-- **Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`147.4 MB`, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/DBs)
+- **Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`147.39 MB`, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/DBs)
+- **Executable SHA-256**: `3f6839ab5d8b7543f0d488512972091adcc6f4dd8b8813103a64a921dc1e6ced` (`dist/Praecursor/SHA256SUMS.txt`, `dist/Praecursor/BUILD_INFO.json`)
 - **Desktop & Start Menu Shortcuts**:
-  - `C:\Users\moody\OneDrive\Desktop\Praecursor EGX.lnk -> C:\Users\moody\Documents\Codex\Praecursor-EGX\dist\Praecursor\Praecursor.exe`
-  - `C:\Users\moody\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Praecursor\Praecursor.lnk`
-  - Preserved `Windows Diagnostics Hub.lnk` untouched.
-- **Screenshots (`outputs/desktop/`)**:
-  - `packaged_running.png`: Real Windows OS capture (`1376x899`) of running `Praecursor.exe`
-  - `overview.png`, `candidates.png`, `candidates_compact.png` (`980x660` auto-collapsed rail), `history.png`, `research.png`, `news.png`, `operations.png`, `settings.png`
+  - `C:\Users\moody\OneDrive\Desktop\Praecursor EGX.lnk -> C:\Users\moody\Documents\Codex\Praecursor-EGX\dist\Praecursor\Praecursor.exe` (working dir `%LOCALAPPDATA%\Praecursor`)
+  - `C:\Users\moody\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Praecursor\Praecursor.lnk -> C:\Users\moody\Documents\Codex\Praecursor-EGX\dist\Praecursor\Praecursor.exe`
+  - `Windows Diagnostics Hub.lnk` preserved untouched.
+- **Packaged Live Window Captures (`outputs/desktop/`)**:
+  - `packaged_live_overview.png` (`1376x899`): Live Run 65 (`feature=2026-12-02`, `price/target/verified=2026-12-03`) synced from `db-latest` / `models-latest` (`EFID`, `ARAB`, `AJWA`, `ICID`, `FAIT`).
+  - `packaged_live_candidates.png` (`1376x899`): Run 65 Candidates table, `#E5E5E5` candlestick chart (`2 agreeing sources`), and Sections A–F inspector (`structure-atr-v2`).
+  - `packaged_live_history_decision.png` (`1376x899`): Live Prediction History in decision-time mode (`Outcome review` unchecked, chart truncated at `2026-12-02` decision cutoff, `Target not touched` / `Losing scenario` kept distinct).
+  - `packaged_live_compact.png` (`980x660`): Auto-collapsed rail compact view.
 
-## Completed Phases
-- **Phase 0 (Repo Prep & Isolation)**:
-  - Deferred `scikit-learn` import inside `src/praecursor/ml/rolling.py` so workspace snapshot projections stay lightweight.
-  - Added explicit `license_path` support in `src/praecursor/security/access_gate.py` so packaged installs persist device authorization under `%LOCALAPPDATA%\Praecursor\settings\whitelist.lic`.
-  - Extended `src/praecursor/reporting/workspace_snapshot.py` (`MAX_CHART_SYMBOLS=40`, `MAX_CHART_BARS=120`) with `chart_series()` OHLCV projections and local fallback series.
-  - Created isolated build/test venv `.venv-desktop` (`PySide6 6.12.0`, `PyInstaller 6.22.3`, `pytest 9.2.0`).
-- **Phase 1 (Native Shell & Services)**:
-  - Implemented `src/praecursor/desktop/theme.py` (exact monochrome graphite/silver tokens, `#E5E5E5` plot palette, WCAG contrast helper, Windows high-contrast fallback, density & text scaling).
-  - Implemented monochrome icons (`resources/icons.py`, `praecursor.ico`), atomic/recoverable settings + redacted rotating logs (`services/settings.py`), off-thread cloud/cache services (`services/workspace.py`, `services/news.py`, `services/operations.py`), coalesced `QThreadPool` controller (`controllers/workspace.py`), collapsible rail with hysteresis (`navigation_rail.py`), `Ctrl+K` palette (`command_palette.py`), and native fail-closed Access Gate (`access_dialog.py`).
-  - Configured single-instance `QLocalServer` focus handoff, Windows `SetCurrentProcessExplicitAppUserModelID`, and clean shutdown (`app.py`, `main_window.py`, `cli/desktop.py`).
-- **Phase 2 (Primary Research Journey)**:
-  - Built `CandidatesTableModel` / `HistoryTableModel` with numeric `SORT_ROLE` and formula-injection-safe CSV/JSON exports (`models/candidates.py`, `models/history.py`).
-  - Built native `QPainter` monochrome candlestick+volume `PriceChartWidget` (`widgets/price_chart.py`) supporting gap markers, `20D/60D/120D` windows, pan/zoom/reset, keyboard cursor + `Escape`, hidden-by-default shadow plans, historical cutoff `"Outcome review"`, accessible OHLCV table toggle, and PNG export.
-  - Built `OverviewPage`, `CandidatesPage` (splitter master-detail + Sections A–F inspector), and `HistoryPage`.
-- **Phase 3 (Secondary Operational & Research Workspaces)**:
-  - Built `ResearchPage` (`Performance` | `Models` | `Experiments` tabs keeping active scoring separate from `indicator-study-v1`), `NewsPage` (Arabic RTL alignment, Local AI vs Cloud vs Publisher labels, safe external links), `OperationsPage` (7 GitHub Actions workflows in `Africa/Cairo` + redacted log viewer), and `SettingsPage` (density/scale/hit-targets, cache folder & confirmed clear, opt-in notifications, previewed redacted diagnostic bundle export, About/LGPLv3 notices).
-- **Phase 4 & 5 (Testing, Packaging & CI)**:
-  - Desktop test suite `tests/desktop/` (13 tests): **13 passed in 10.26s, exit code 0**.
-  - Packaged `Praecursor.exe` verified from `C:\Windows\System32` CWD, a temporary path with spaces (`%TEMP%\Praecursor Test Dir`), fail-closed Access Gate under isolated fresh `PRAECURSOR_DATA_DIR`, single-instance focus handoff (`exit 0`), and clean `WM_CLOSE` teardown (`exit 0`, ~99.7 MB working set).
-  - Added `.github/workflows/desktop_checks.yml`, `packaging/desktop/praecursor.spec`, `packaging/desktop/THIRD_PARTY_NOTICES.txt`, `tools/build_desktop.ps1`, and `docs/desktop_app.md`.
+## Release Acceptance Fixes Implemented
+1. **Production Authorization Boundary**:
+   - Removed `PRAECURSOR_BYPASS_GATE` from `src/` (never accepted in production), `.github/workflows/desktop_checks.yml`, and `tests/desktop/conftest.py`.
+   - Added dependency-injection hooks (`access_checker`, `gate_factory`) to `desktop/app.py` (`main`), validated legacy migration (`migrate_validated_legacy_license` in `access_dialog.py` and `tools/install_desktop.ps1`), off-thread `QThreadPool` Telegram approval with 30s request throttling, and clean `done()`/`closeEvent()` pool teardown.
+2. **Bounded Sync, Cache Validation & Cancellation**:
+   - Raised `release_asset` download deadline from `45s` to `120s` (with `timeout=15` and `_CANCEL_LOCAL` cooperative cancellation on app close) in `src/praecursor/reporting/workspace_snapshot.py`.
+   - Added sanitized `sync_error` / `sync_error_stage` reporting and `allow_default_local_db` isolation in `WorkspaceFeed`.
+   - Re-validated startup caches in `WorkspaceDataService.read_cached_only()` via `workspace_snapshot.decode()` and in `NewsDataService.read_cached_only()` via `collectors.news.load_snapshot`; fixed `NewsDataService.clear_cache()` (`self._feed.snapshot = None`).
+3. **Engine-to-Desktop Data Alignment**:
+   - **History & Cutoff**: Extended `reporting/prediction_history.py` and `HISTORY_FIELDS` (`run_id`, `feature_session`, `horizon`, `stop`, `plan_version`, `selection_policy`, `resolved_session`). Aligned `HistoryTableModel`, `HistoryPage`, and CSV/JSON exports to engine fields, preserved numeric `0.0`, separated Target Touch from Trade Category (`outcome_category`), defaulted chart to decision-time `feature_session` (explicit `cutoff_missing` guard when absent), and preserved selection by `(run_id, session, symbol, horizon)`.
+   - **Candidates, Detail, Overview & Chart**: Added `Next session` / `20 sessions` horizon selector, observed currency & adaptive precision (removed hardcoded `EGP`), shortlist vs paper eligibility distinction, list/dict `adaptive_levels` rendering, `bar[6]` agreeing-sources readout, and KPI/shortlist wrapping on Overview.
+   - **Research**: Rewired `ResearchPage` (`Performance`, `Models`, `Experiments`) to `PERFORMANCE_FIELDS`, `DISCLOSURE_STUDY_FIELDS`, `validation`, `indicator_study` (policy cohorts), `adaptive_levels`, and `shadow_experiments`; removed fabricated `"isotonic"` default.
+   - **News**: Mapped `classify_summary_origin()` directly to producer `summary_kind` (`extracted_facts`, `official_excerpt`, `official_title_only`, `personal_rss_excerpt`, `personal_rss_headline`, `cloud_topic_index`); removed `"Local AI summary"`.
+   - **Operations**: Reconciled `WORKFLOW_CATALOG` crons with `.github/workflows/*.yml`, added UTC-to-`Africa/Cairo` DST (EET/EEST) and day-rollover schedule conversion, raised API read limit to 2 MB with per-workflow fallback, and separated schedule windows, observed runs, market freshness, and device sync.
+4. **Tests, Packaging & CI**:
+   - Added `tests/desktop/test_engine_projection_contract.py` exercising real `engine_projection()` -> `validate()` -> `WorkspaceDataService` -> `MainWindow` / pages.
+   - Hardened `tools/build_desktop.ps1` (staged build, forbidden-file check, `BUILD_INFO.json`, `SHA256SUMS.txt`, previous-bundle preservation).
+   - Extended `.github/workflows/desktop_checks.yml` to build the portable Windows bundle from `.[desktop]`, smoke-launch `Praecursor.exe` with bounded `WM_CLOSE`, and upload the approved artifact.
+
+## Verification Results (Post-Final-Edit)
+- **Desktop Suite**: `.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` -> **18 passed in 15.04s**.
+- **Engine Regression Suite**: `python -m pytest tests --ignore=tests/desktop -q` -> **244 passed, 10 skipped in 179.18s** (run after all `src/praecursor/reporting/` & engine edits; final edit afterward touched only `overview.py`, `state_panel.py`, and `docs/`).
+- **External Packaged Verification** (`%TEMP%\Praecursor Rélease Build\Praecursor.exe`, read-only ACL, CWD=`C:\Windows\System32`, `PRAECURSOR_DISABLE_LOCAL_DB=1`, isolated `PRAECURSOR_DATA_DIR`):
+  - Unapproved gate: `Praecursor — Device Authorization` shown in `3108.3 ms`, clean `WM_CLOSE` exit `0` (`184.6 ms`).
+  - Approved live Run 65 sync: cold launch `2186.1 ms`, cloud snapshot arrival `29.52 s` (`run_id=65`, `feature_session=2026-12-02`, `price_session=2026-12-03`, `target_session=2026-12-03`, `verified_through=2026-12-03`, `ranked=['EFID','ARAB','AJWA','ICID','FAIT']`, `history=118`), second-launch focus handoff exit `0`, 60s idle CPU `0.013%`, working set `191.6 MB`, clean `WM_CLOSE` `266.6 ms`.
+  - Warm cached offline startup: `2536.5 ms`, `157.1 MB`, close `248.0 ms`, exit `0`.
+  - Close mid-refresh: `235.8 ms`, exit `0`.
+  - DPI scaling (`QT_SCALE_FACTOR` `1.0` / `1.25` / `1.5` / `2.0`): `2739 / 2695 / 3173.5 / 3257.1 ms` launch, all exited `0` cleanly.
+  - UIA accessibility: 30 accessible element names verified; UIA `InvokePattern` navigation verified across all 7 workspaces.
+
+## Explicit Open / Unverified Gates
+- **Windows CI Build & Artifact Link**: `.github/workflows/desktop_checks.yml` was updated locally; remote CI build/artifact link awaits committing and pushing these changes to `main` (prior run `46399887823` on `850c1f9` passed tests only without artifact).
+- **Code Signing**: Local `Praecursor.exe` is unsigned (no code-signing certificate purchased/applied).
+- **Manual Narrator Audio Review & OS-Level Display DPI**: UIA tree and `QT_SCALE_FACTOR` (`100%–200%`) were verified programmatically; interactive human-listened Windows Narrator playback and changing system-wide Windows Display Settings DPI were not exercised manually.
+- **Unrelated Workspace Files Preserved**: `data/scan_status.json`, `docs/antigravity_handoff.md`, and `docs/native_desktop_master_prompt.md` remain untouched.

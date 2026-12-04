@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from praecursor.core.sessions import completed_session
 from praecursor.desktop.services.settings import cache_dir, repo_root_if_present
+from praecursor.reporting.workspace_snapshot import MAX_BYTES, decode
 
 _LOG = logging.getLogger("praecursor.desktop.workspace")
 
@@ -35,6 +37,8 @@ def _extract_projected_snapshot(state: dict[str, Any], *, cached: bool) -> dict[
         selection_policy=state.get("selection_policy"),
         plan_versions=state.get("plan_versions", {}),
         partial_failures=state.get("partial_failures", []),
+        sync_error=None,
+        sync_error_stage=None,
         stale=stale,
     )
 
@@ -46,6 +50,16 @@ class WorkspaceDataService:
         self.cache_path = cache_path or (cache_dir() / "workspace_snapshot.json")
         self._local_db = local_db
         self._feed = None
+        self._cancel_event = threading.Event()
+        self.last_cache_error: str | None = None
+
+    def cancel(self) -> None:
+        """Signal any active cloud download/projection to abort promptly."""
+        self._cancel_event.set()
+
+    def reset_cancel(self) -> None:
+        """Clear cancellation flag before starting a new explicit refresh."""
+        self._cancel_event.clear()
 
     def _resolve_local_db(self) -> Path | None:
         if self._local_db is not None:
@@ -60,17 +74,19 @@ class WorkspaceDataService:
         return None
 
     def read_cached_only(self) -> dict[str, Any] | None:
-        """Fast synchronous cache read on startup without importing pandas/sklearn or touching network."""
+        """Bounded startup cache read using engine schema/date/finite validation."""
+        self.last_cache_error = None
         if not self.cache_path.is_file():
             return None
         try:
-            raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            _LOG.warning("Cached workspace snapshot unreadable: %s", exc)
+            with self.cache_path.open("rb") as handle:
+                payload = handle.read(MAX_BYTES + 1)
+            validated = decode(payload, datetime.now(timezone.utc))
+        except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            self.last_cache_error = f"Ignored invalid cached snapshot ({type(exc).__name__})"
+            _LOG.warning("Cached workspace snapshot rejected: %s", exc)
             return None
-        if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
-            return None
-        return _extract_projected_snapshot(raw, cached=True)
+        return _extract_projected_snapshot(validated, cached=True)
 
     def fetch_snapshot(self, *, force: bool = False) -> dict[str, Any]:
         """Synchronize cloud snapshot via WorkspaceFeed in a background worker thread."""
@@ -82,12 +98,17 @@ class WorkspaceDataService:
             with self._feed.lock:
                 self._feed.next_check = 0
         local_db = self._resolve_local_db()
-        snapshot = self._feed.read(local_database=local_db)
+        snapshot = self._feed.read(
+            local_database=local_db,
+            allow_default_local_db=(local_db is not None),
+            cancel_check=self._cancel_event.is_set,
+        )
         _LOG.info(
-            "Workspace refresh complete (source=%s, signals=%s, stale=%s)",
+            "Workspace refresh complete (source=%s, signals=%s, stale=%s, sync_error=%s)",
             snapshot.get("source_mode"),
             len(snapshot.get("signals") or []),
             snapshot.get("stale"),
+            snapshot.get("sync_error_stage") or "none",
         )
         return snapshot
 

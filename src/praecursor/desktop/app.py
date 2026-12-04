@@ -6,7 +6,7 @@ import hashlib
 import logging
 import os
 import sys
-from typing import Sequence
+from typing import Callable, Sequence
 
 from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -75,7 +75,12 @@ def _start_instance_server(server_name: str, window: MainWindow) -> QLocalServer
     return server
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    access_checker: Callable[[], bool] | None = None,
+    gate_factory: Callable[[], object] | None = None,
+) -> int:
     """Launch the native Praecursor Windows desktop application."""
     _set_windows_app_id()
     log_path = configure_logging()
@@ -105,10 +110,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         touch_friendly=settings.touch_friendly,
     )
 
-    if not check_desktop_access():
-        gate = AccessGateDialog()
+    checker = access_checker or check_desktop_access
+    if not checker():
+        gate = gate_factory() if gate_factory is not None else AccessGateDialog()
         accepted = gate.exec()
-        gate.deleteLater()
+        if hasattr(gate, "deleteLater"):
+            gate.deleteLater()
         app.processEvents()
         del gate
         if accepted != AccessGateDialog.DialogCode.Accepted:

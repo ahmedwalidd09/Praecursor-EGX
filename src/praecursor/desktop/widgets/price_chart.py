@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from praecursor.desktop.models.candidates import price_decimals
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
 from praecursor.desktop.theme import COLORS
 
@@ -110,6 +111,8 @@ class _PlotCanvas(QWidget):
         self._pan_offset: int = 0
         self._cursor_idx: int | None = None
         self._cutoff_session: str | None = None
+        self._empty_message: str = "No OHLCV history stored for this symbol."
+        self._price_dp: int = 2
         self._active_levels: list[tuple[str, float, Qt.PenStyle, str]] = []
         self._shadow_levels: list[tuple[str, float, str]] = []
         self._show_shadow: bool = False
@@ -126,10 +129,14 @@ class _PlotCanvas(QWidget):
         shadow_levels: list[tuple[str, float, str]],
         show_shadow: bool,
         reset_view: bool = False,
+        price_dp: int = 2,
+        empty_message: str = "No OHLCV history stored for this symbol.",
     ) -> None:
         self._all_bars = list(bars or [])
         self._window_count = max(5, min(120, int(window_count)))
         self._cutoff_session = cutoff_session
+        self._price_dp = max(2, min(4, int(price_dp)))
+        self._empty_message = empty_message
         self._active_levels = active_levels
         self._shadow_levels = shadow_levels
         self._show_shadow = show_shadow
@@ -234,8 +241,8 @@ class _PlotCanvas(QWidget):
             painter.setFont(font)
             painter.drawText(
                 bounds,
-                Qt.AlignmentFlag.AlignCenter,
-                "No OHLCV history stored for this symbol.",
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                self._empty_message,
             )
             return
 
@@ -261,7 +268,7 @@ class _PlotCanvas(QWidget):
             painter.drawText(
                 QRectF(price_rect.right() + 6, gy - 8, right_m - 10, 16),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                f"{val:.2f}",
+                f"{val:.{self._price_dp}f}",
             )
 
         n = len(vis)
@@ -328,7 +335,7 @@ class _PlotCanvas(QWidget):
             tag_rect = QRectF(price_rect.right() + 4, label_y - 8, right_m - 6, 16)
             painter.fillRect(tag_rect, QColor("#1A1A1A") if color_hex == "#111111" else QColor("#555555"))
             painter.setPen(QColor("#F4F4F4"))
-            painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, f"{label} {price_val:.2f}")
+            painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, f"{label} {price_val:.{self._price_dp}f}")
 
         for title, val, style, hex_c in self._active_levels:
             _draw_level(title, val, style, hex_c, 1.4)
@@ -468,6 +475,10 @@ class PriceChartWidget(QFrame):
         self._session_meta = ""
         self._policy = ""
         self._source_mode = ""
+        self._currency: str | None = None
+        self._target_session: str | None = None
+        self._cutoff_missing = False
+        self._price_dp = 2
         self._raw_bars: list[list[Any]] = []
         self._cutoff_session: str | None = None
         self._bars_window = default_bars
@@ -557,24 +568,36 @@ class PriceChartWidget(QFrame):
         latest_close: float | None,
         target: float | None,
         stop_loss: float | None,
-        adaptive_levels: dict[str, Any] | None = None,
+        adaptive_levels: Any = None,
         cutoff_session: str | None = None,
+        cutoff_missing: bool = False,
+        target_session: str | None = None,
+        currency: str | None = None,
         policy: str = "",
         source_mode: str = "",
     ) -> None:
         self._symbol = symbol
         self._raw_bars = list(bars or [])
         self._cutoff_session = cutoff_session
+        self._cutoff_missing = bool(cutoff_missing)
+        self._target_session = target_session
+        self._currency = str(currency).strip() if currency else None
         self._policy = policy
         self._source_mode = source_mode
-        self.header_label.setText(f"{symbol} · OHLCV & Plan Levels")
+        cur_tag = self._currency or "Unknown currency"
+        self.header_label.setText(f"{symbol} · OHLCV & Plan Levels ({cur_tag})" if symbol else "Select a candidate to inspect price history")
+
+        sample_px = latest_close
+        if sample_px is None and self._raw_bars:
+            sample_px = self._raw_bars[-1][4]
+        self._price_dp = price_decimals(sample_px)
 
         active: list[tuple[str, float, Qt.PenStyle, str]] = []
-        if latest_close is not None and math.isfinite(float(latest_close)):
+        if latest_close is not None and not isinstance(latest_close, bool) and math.isfinite(float(latest_close)):
             active.append(("Close", float(latest_close), Qt.PenStyle.DotLine, "#555555"))
-        if target is not None and math.isfinite(float(target)):
+        if target is not None and not isinstance(target, bool) and math.isfinite(float(target)):
             active.append(("Target", float(target), Qt.PenStyle.DashLine, "#111111"))
-        if stop_loss is not None and math.isfinite(float(stop_loss)):
+        if stop_loss is not None and not isinstance(stop_loss, bool) and math.isfinite(float(stop_loss)):
             active.append(("Stop", float(stop_loss), Qt.PenStyle.DashDotLine, "#2D2D2D"))
         self._active_levels = active
 
@@ -584,14 +607,17 @@ class PriceChartWidget(QFrame):
             if isinstance(nd, dict):
                 st = nd.get("target")
                 ss = nd.get("stop_loss")
-                if isinstance(st, (int, float)) and math.isfinite(float(st)):
+                if isinstance(st, (int, float)) and not isinstance(st, bool) and math.isfinite(float(st)):
                     shadows.append(("Target", float(st), "#6B6B6B"))
-                if isinstance(ss, (int, float)) and math.isfinite(float(ss)):
+                if isinstance(ss, (int, float)) and not isinstance(ss, bool) and math.isfinite(float(ss)):
                     shadows.append(("Stop", float(ss), "#6B6B6B"))
         self._shadow_levels = shadows
         self.shadow_toggle.setEnabled(bool(shadows))
 
-        has_later = bool(cutoff_session and any(str(b[0]) > cutoff_session for b in self._raw_bars))
+        has_later = bool(
+            (cutoff_session and any(str(b[0]) > cutoff_session for b in self._raw_bars))
+            or (self._cutoff_missing and self._raw_bars)
+        )
         self.later_bars_toggle.setVisible(has_later)
         if not has_later:
             self.later_bars_toggle.setChecked(False)
@@ -600,8 +626,17 @@ class PriceChartWidget(QFrame):
 
     def _apply_bars_filter(self, _checked: bool = False, *, reset_view: bool = False) -> None:
         bars = self._raw_bars
-        if self._cutoff_session and not self.later_bars_toggle.isChecked():
+        empty_msg = "No OHLCV history stored for this symbol."
+        if self._cutoff_missing and not self.later_bars_toggle.isChecked():
+            bars = []
+            empty_msg = (
+                "Decision-time cutoff session unavailable in saved historical record. "
+                "Enable 'Outcome review' to inspect stored bars with later-evidence labeling."
+            )
+        elif self._cutoff_session and not self.later_bars_toggle.isChecked():
             bars = [b for b in bars if str(b[0]) <= self._cutoff_session]
+            if not bars and self._raw_bars:
+                empty_msg = f"No decision-time bars on or before {self._cutoff_session} cached."
         self.canvas.set_data(
             bars,
             window_count=self._bars_window,
@@ -610,6 +645,8 @@ class PriceChartWidget(QFrame):
             shadow_levels=self._shadow_levels,
             show_shadow=self.shadow_toggle.isChecked(),
             reset_view=reset_view,
+            price_dp=self._price_dp,
+            empty_message=empty_msg,
         )
         self._populate_accessible_table(self.canvas.visible_bars())
         self._refresh_readout(-1)
@@ -634,14 +671,15 @@ class PriceChartWidget(QFrame):
 
     def _populate_accessible_table(self, vis_bars: list[list[Any]]) -> None:
         recent = list(reversed(vis_bars))
+        dp = self._price_dp
         self.ohlcv_table.setRowCount(len(recent))
         for r_idx, bar in enumerate(recent):
             vals = [
                 str(bar[0]),
-                f"{float(bar[1]):.2f}",
-                f"{float(bar[2]):.2f}",
-                f"{float(bar[3]):.2f}",
-                f"{float(bar[4]):.2f}",
+                f"{float(bar[1]):.{dp}f}",
+                f"{float(bar[2]):.{dp}f}",
+                f"{float(bar[3]):.{dp}f}",
+                f"{float(bar[4]):.{dp}f}",
                 f"{float(bar[5]):,.0f}",
             ]
             for c_idx, txt in enumerate(vals):
@@ -653,13 +691,28 @@ class PriceChartWidget(QFrame):
     def _refresh_readout(self, _idx: int) -> None:
         bar = self.canvas.current_bar()
         if not bar:
-            self.readout_label.setText(f"{self._symbol or 'Chart'}: no bars stored.")
+            if self._cutoff_missing and not self.later_bars_toggle.isChecked():
+                self.readout_label.setText(f"{self._symbol or 'Chart'}: decision-time cutoff unavailable.")
+            else:
+                self.readout_label.setText(f"{self._symbol or 'Chart'}: no bars stored.")
             return
-        sources = ", ".join(str(s) for s in (bar[6] if len(bar) > 6 and isinstance(bar[6], list) else []))
-        src_note = f"  [{sources}]" if sources else ""
+        dp = self._price_dp
+        cur = self._currency or "Unknown currency"
+        src_note = ""
+        if len(bar) > 6:
+            raw_src = bar[6]
+            if isinstance(raw_src, int) and not isinstance(raw_src, bool):
+                src_note = f"  [{raw_src} agreeing source{'s' if raw_src != 1 else ''}]"
+            elif isinstance(raw_src, list) and raw_src:
+                src_note = f"  [{', '.join(str(s) for s in raw_src)}]"
+        later_note = ""
+        if self._cutoff_session and str(bar[0]) > self._cutoff_session:
+            later_note = "  [Later outcome bar]"
+        elif self._cutoff_missing and self.later_bars_toggle.isChecked():
+            later_note = "  [Cutoff unverified]"
         self.readout_label.setText(
-            f"{bar[0]}   O {float(bar[1]):.2f}   H {float(bar[2]):.2f}   "
-            f"L {float(bar[3]):.2f}   C {float(bar[4]):.2f}   V {float(bar[5]):,.0f}{src_note}"
+            f"{bar[0]} ({cur})   O {float(bar[1]):.{dp}f}   H {float(bar[2]):.{dp}f}   "
+            f"L {float(bar[3]):.{dp}f}   C {float(bar[4]):.{dp}f}   V {float(bar[5]):,.0f}{src_note}{later_note}"
         )
 
     def export_png_to_path(self, path: Path) -> None:
@@ -668,9 +721,11 @@ class PriceChartWidget(QFrame):
         height = max(460, self.canvas.height() + 28)
         pixmap = QPixmap(width, height)
         painter = QPainter(pixmap)
+        cur = self._currency or "Unknown currency"
+        mode = "Outcome review" if self.later_bars_toggle.isChecked() else "Decision-time"
         caption = (
-            f"{self._symbol}  |  Policy: {self._policy or 'active'}  |  "
-            f"Source: {self._source_mode or 'Snapshot'}  |  Range: {self._bars_window}D"
+            f"{self._symbol} ({cur})  |  Policy: {self._policy or 'active'}  |  "
+            f"Mode: {mode}  |  Source: {self._source_mode or 'Snapshot'}  |  Range: {self._bars_window}D"
         )
         self.canvas.render_chart(painter, pixmap.rect(), footer_caption=caption)
         painter.end()

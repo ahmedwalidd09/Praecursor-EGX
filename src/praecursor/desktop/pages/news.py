@@ -53,7 +53,7 @@ class NewsPage(QWidget):
 
         self._bucket_group = QButtonGroup(self)
         self._bucket_btns: dict[str, QPushButton] = {}
-        for key, label in (("all", "All Feeds"), ("official", "Official / Exchange"), ("local_ai", "Local AI Enriched")):
+        for key, label in (("all", "All Feeds"), ("official", "Official / Exchange"), ("local_retained", "Device-Retained")):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, k=key: self._set_bucket(k))
@@ -107,8 +107,8 @@ class NewsPage(QWidget):
         d_layout.addWidget(self.title_label)
 
         self.summary_label = QLabel(
-            "Cloud Actions collect permitted RSS feeds and official notices. Local editorial enrichment "
-            "is labeled explicitly whenever generated on the workstation."
+            "Cloud Actions publish official EGX notices and public topic/link entries. "
+            "Device-retained publisher headlines/excerpts stay strictly on this device."
         )
         self.summary_label.setProperty("role", "secondary")
         self.summary_label.setWordWrap(True)
@@ -178,7 +178,8 @@ class NewsPage(QWidget):
 
         origin = classify_summary_origin(item)
         self.origin_badge.set_badge(
-            origin, variant="silver" if origin == "Local AI summary" else "neutral"
+            origin,
+            variant="silver" if (item.get("local_enriched") or origin.startswith("Official")) else "neutral",
         )
 
         title = str(item.get("title_ar") or item.get("title") or "Untitled notice")
@@ -189,23 +190,31 @@ class NewsPage(QWidget):
             Qt.LayoutDirection.RightToLeft if contains_arabic(title) else Qt.LayoutDirection.LeftToRight
         )
 
-        summary = str(item.get("summary_ar") or item.get("summary") or "No full article body redistributed (headline link only).")
+        summary = str(item.get("summary_ar") or item.get("summary") or "No summary redistributed (publisher link only).")
         self.summary_label.setText(summary)
         self.summary_label.setLayoutDirection(
             Qt.LayoutDirection.RightToLeft if contains_arabic(summary) else Qt.LayoutDirection.LeftToRight
         )
 
         org = str(item.get("organization") or item.get("source") or "Unknown source")
-        pub = str(item.get("published_at") or item.get("first_seen_at") or "—")
+        pub = str(item.get("published_at") or item.get("first_seen_at") or "Unknown time")
         syms = ", ".join(str(s) for s in (item.get("symbols") or [])) or "Market-wide"
         self.meta_label.setText(f"{org}   ·   {pub}   ·   Symbols: {syms}")
 
-        if origin == "Local AI summary":
-            self.boundary_label.setText("Summary provenance: Generated locally on workstation (personal use).")
-        elif origin == "Cloud feed summary":
-            self.boundary_label.setText("Summary provenance: Published inside cloud release asset within publisher policy.")
+        if item.get("local_enriched"):
+            self.boundary_label.setText(
+                f"Provenance ({origin}): Retained locally on this device from publisher RSS; not uploaded to cloud."
+            )
+        elif origin.startswith("Official"):
+            self.boundary_label.setText(
+                f"Provenance ({origin}): Official exchange notice / deterministic disclosure facts."
+            )
+        elif origin == "Cloud topic / link index":
+            self.boundary_label.setText(
+                "Provenance (Cloud topic / link index): Cloud release index topic & link only; full article stays on publisher site."
+            )
         else:
-            self.boundary_label.setText("Summary provenance: Publisher headline/link only to respect publisher restrictions.")
+            self.boundary_label.setText("Provenance (Summary unavailable): Publisher attribution and link only.")
 
         self._current_url = safe_external_url(item.get("url"))
         self.open_link_btn.setEnabled(bool(self._current_url))

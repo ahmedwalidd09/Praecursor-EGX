@@ -18,7 +18,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from praecursor.desktop.models.candidates import fmt_num
+from praecursor.desktop.models.candidates import (
+    fmt_num,
+    fmt_price,
+    paper_eligibility_map,
+    paper_eligibility_text,
+    price_decimals,
+    shortlist_eligibility_text,
+    signal_currency,
+)
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
 from praecursor.desktop.theme import COLORS
 from praecursor.desktop.widgets.source_badge import SourceBadge
@@ -36,6 +44,7 @@ class CandidateDetailPanel(QFrame):
         self.setProperty("card", True)
         self._row: dict[str, Any] | None = None
         self._snapshot: dict[str, Any] | None = None
+        self._horizon: str = "next_day"
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -98,13 +107,14 @@ class CandidateDetailPanel(QFrame):
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(6)
         self._kv: dict[str, QLabel] = {}
+        self._key_labels: dict[str, QLabel] = {}
         fields = [
-            ("close", "Latest Close (EGP)"),
-            ("target", "Next-Day Target"),
-            ("stop", "Next-Day Stop"),
+            ("close", "Reference Close"),
+            ("target", "Active Target"),
+            ("stop", "Active Stop"),
+            ("plan_status", "Plan Status / Version"),
+            ("gross_rr", "Gross Reward / Risk"),
             ("rr", "Net Reward / Risk"),
-            ("swing_target", "Swing Target"),
-            ("swing_stop", "Swing Stop"),
             ("atr14", "ATR (14)"),
             ("cost_bps", "Scenario Cost (bps)"),
         ]
@@ -117,6 +127,7 @@ class CandidateDetailPanel(QFrame):
             v_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             grid.addWidget(k_lbl, r * 2, c)
             grid.addWidget(v_lbl, r * 2 + 1, c)
+            self._key_labels[key] = k_lbl
             self._kv[key] = v_lbl
         self._layout.addLayout(grid)
 
@@ -159,9 +170,16 @@ class CandidateDetailPanel(QFrame):
         self._layout.addWidget(self.audit_body)
         self._layout.addStretch(1)
 
-    def set_candidate(self, row: dict[str, Any] | None, snapshot: dict[str, Any] | None) -> None:
+    def set_candidate(
+        self,
+        row: dict[str, Any] | None,
+        snapshot: dict[str, Any] | None,
+        *,
+        horizon: str = "next_day",
+    ) -> None:
         self._row = row
         self._snapshot = snapshot
+        self._horizon = horizon if horizon in ("next_day", "swing") else "next_day"
         has_row = row is not None
         self.copy_btn.setEnabled(has_row)
         self.history_btn.setEnabled(has_row)
@@ -169,6 +187,7 @@ class CandidateDetailPanel(QFrame):
             self.symbol_label.setText("No candidate selected")
             self.company_label.setText("Choose a row in the table to inspect signal evidence and levels.")
             self.rank_badge.set_badge("Unselected", variant="muted")
+            self._key_labels["close"].setText("Reference Close")
             for lbl in self._kv.values():
                 lbl.setText("—")
             self.scores_body.setText("—")
@@ -180,62 +199,92 @@ class CandidateDetailPanel(QFrame):
         sym = str(row.get("symbol") or "—")
         comp = str(row.get("company") or "")
         rank = row.get("candidate_rank")
+        currency = signal_currency(row)
+        cur_display = currency or "Unknown currency"
+        dp = price_decimals(row.get("latest_close"))
+        h_label = "Next session" if self._horizon == "next_day" else "20 sessions (Swing)"
+
         self.symbol_label.setText(sym)
-        self.company_label.setText(comp or "EGX listed equity")
+        self.company_label.setText(f"{comp or 'EGX listed equity'} · Horizon: {h_label}")
         if rank is not None:
             self.rank_badge.set_badge(f"Shortlist #{rank}", variant="silver")
         else:
             self.rank_badge.set_badge("Tracked Signal", variant="neutral")
 
         plans = row.get("plans") or {}
-        nd_plan = plans.get("next_day") or {}
-        self._kv["close"].setText(fmt_num(row.get("latest_close"), 2))
-        self._kv["target"].setText(fmt_num(row.get("next_day_target"), 2))
-        self._kv["stop"].setText(fmt_num(row.get("next_day_stop_loss"), 2))
-        self._kv["rr"].setText(fmt_num(nd_plan.get("net_reward_risk"), 2, "x"))
-        self._kv["swing_target"].setText(fmt_num(row.get("swing_target"), 2))
-        self._kv["swing_stop"].setText(fmt_num(row.get("swing_stop_loss"), 2))
-        self._kv["atr14"].setText(fmt_num(nd_plan.get("atr14"), 2))
-        self._kv["cost_bps"].setText(fmt_num(nd_plan.get("scenario_cost_bps"), 0))
+        active_plan = plans.get(self._horizon) if isinstance(plans.get(self._horizon), dict) else {}
+        tgt_key = "next_day_target" if self._horizon == "next_day" else "swing_target"
+        stop_key = "next_day_stop_loss" if self._horizon == "next_day" else "swing_stop_loss"
+        plan_ver = active_plan.get("policy") or ((snapshot or {}).get("plan_versions") or {}).get(self._horizon) or "—"
+        plan_status = active_plan.get("status") or ("Available" if row.get(tgt_key) is not None else "Unavailable")
+
+        self.plan_title.setText(f"Active Plan Levels ({h_label} · {plan_ver})")
+        self._key_labels["close"].setText(f"Reference Close ({cur_display})")
+        self._key_labels["target"].setText(f"{'Next-Day' if self._horizon == 'next_day' else 'Swing (20D)'} Target")
+        self._key_labels["stop"].setText(f"{'Next-Day' if self._horizon == 'next_day' else 'Swing (20D)'} Stop")
+        self._kv["close"].setText(fmt_price(row.get("latest_close"), currency, decimals=dp))
+        self._kv["target"].setText(fmt_price(row.get(tgt_key), currency, decimals=dp))
+        self._kv["stop"].setText(fmt_price(row.get(stop_key), currency, decimals=dp))
+        self._kv["plan_status"].setText(f"{str(plan_status).replace('_', ' ').capitalize()} · {plan_ver}")
+        self._kv["gross_rr"].setText(fmt_num(active_plan.get("gross_reward_risk"), 2, "x"))
+        self._kv["rr"].setText(fmt_num(active_plan.get("net_reward_risk"), 2, "x"))
+        self._kv["atr14"].setText(fmt_price(active_plan.get("atr14"), currency, decimals=dp))
+        self._kv["cost_bps"].setText(fmt_num(active_plan.get("scenario_cost_bps"), 0))
 
         nd_prob = row.get("next_day_probability")
-        nd_prob_txt = f"{float(nd_prob) * 100.0:.1f}%" if isinstance(nd_prob, (int, float)) and math.isfinite(float(nd_prob)) else "—"
+        nd_prob_txt = f"{float(nd_prob) * 100.0:.1f}%" if isinstance(nd_prob, (int, float)) and not isinstance(nd_prob, bool) and math.isfinite(float(nd_prob)) else "—"
         sw_prob = row.get("swing_probability")
-        sw_prob_txt = f"{float(sw_prob) * 100.0:.1f}%" if isinstance(sw_prob, (int, float)) and math.isfinite(float(sw_prob)) else "—"
+        sw_prob_txt = f"{float(sw_prob) * 100.0:.1f}%" if isinstance(sw_prob, (int, float)) and not isinstance(sw_prob, bool) and math.isfinite(float(sw_prob)) else "—"
         self.scores_body.setText(
-            f"Next-Day: score {fmt_num(row.get('next_day_score'), 1)} ({row.get('next_day_label') or '—'}) · "
+            f"Next-Day: score {fmt_num(row.get('next_day_score'), 1)}/100 ({row.get('next_day_label') or '—'}) · "
             f"prob {nd_prob_txt} · model {row.get('model_version') or '—'}\n"
-            f"Swing (5D): score {fmt_num(row.get('swing_score'), 1)} ({row.get('swing_label') or '—'}) · "
+            f"Swing (20D): score {fmt_num(row.get('swing_score'), 1)}/100 ({row.get('swing_label') or '—'}) · "
             f"prob {sw_prob_txt} · model {row.get('swing_model_version') or '—'}\n"
-            f"Consensus Confidence: {fmt_num(row.get('consensus_confidence'), 2)}"
+            f"Source Agreement / Consensus: {fmt_num(row.get('consensus_confidence'), 2)}"
         )
 
         reasons = list(row.get("selection_reasons") or []) + list(row.get("next_day_reasons") or [])
         shortlist = row.get("shortlist") or {}
-        excl = shortlist.get("exclusion")
-        reason_lines = [f"• {r}" for r in reasons[:6]] if reasons else ["• No textual signal reasons attached."]
-        if excl:
-            reason_lines.insert(0, f"Shortlist exclusion: {excl}")
-        if nd_plan.get("target_reason") or nd_plan.get("stop_reason"):
+        shortlist_txt = shortlist_eligibility_text(row)
+        target_session = (snapshot or {}).get("target_session")
+        p_map = paper_eligibility_map(snapshot)
+        paper_order = p_map.get((str(target_session or ""), sym.upper())) or p_map.get(("", sym.upper()))
+        paper_txt = paper_eligibility_text(row, p_map, target_session)
+        paper_reasons = ", ".join(str(x) for x in (paper_order or {}).get("reasons") or [])
+        paper_line = f"Paper scenario: {paper_txt}" + (f" ({paper_reasons})" if paper_reasons else "")
+
+        reason_lines = [
+            f"Shortlist eligibility: {shortlist_txt}",
+            paper_line,
+        ]
+        if active_plan.get("target_reason") or active_plan.get("stop_reason"):
             reason_lines.append(
-                f"Plan sizing: {nd_plan.get('target_reason') or '—'} / {nd_plan.get('stop_reason') or '—'}"
+                f"Plan sizing: {active_plan.get('target_reason') or '—'} / {active_plan.get('stop_reason') or '—'}"
             )
+        reason_lines.extend(f"• {r}" for r in reasons[:6])
+        if not reasons:
+            reason_lines.append("• No textual signal reasons attached.")
         self.reasons_body.setText("\n".join(reason_lines))
 
         adaptive = row.get("adaptive_levels")
-        if isinstance(adaptive, dict) and adaptive:
-            nd_sh = adaptive.get("next_day") if isinstance(adaptive.get("next_day"), dict) else adaptive
+        if isinstance(adaptive, list) and adaptive:
+            self.shadow_body.setText("\n".join(f"• {note}" for note in adaptive))
+        elif isinstance(adaptive, dict) and adaptive:
+            nd_sh = adaptive.get(self._horizon) if isinstance(adaptive.get(self._horizon), dict) else adaptive.get("next_day") if isinstance(adaptive.get("next_day"), dict) else adaptive
             self.shadow_body.setText(
-                f"Adaptive candidate levels (non-promoted experiment): "
-                f"Target {fmt_num(nd_sh.get('target'), 2)} · Stop {fmt_num(nd_sh.get('stop_loss'), 2)} · "
+                f"Adaptive candidate levels (Shadow — non-promoted): "
+                f"Target {fmt_price(nd_sh.get('target'), currency, decimals=dp)} · "
+                f"Stop {fmt_price(nd_sh.get('stop_loss'), currency, decimals=dp)} · "
                 f"Source: {nd_sh.get('method') or 'experimental'}"
             )
         else:
             self.shadow_body.setText("No unpromoted adaptive shadow levels stored for this symbol.")
 
+        run_id = (snapshot or {}).get("run_id") or ((snapshot or {}).get("scan") or {}).get("run_id") or "—"
         self.audit_body.setText(
-            f"Feature session: {row.get('feature_session') or '—'}   |   "
-            f"Data quality: {fmt_num(row.get('data_quality_score'), 2)}   |   "
+            f"Run ID: {run_id}   |   Decision session: {row.get('feature_session') or '—'}   |   "
+            f"Target session: {target_session or '—'}\n"
+            f"Currency: {cur_display}   |   Data quality: {fmt_num(row.get('data_quality_score'), 2)}   |   "
             f"Feed status: {row.get('source_status') or 'Verified'}   |   "
             f"Policy: {shortlist.get('policy') or (snapshot or {}).get('selection_policy') or 'active'}"
         )
@@ -244,10 +293,18 @@ class CandidateDetailPanel(QFrame):
         if not self._row:
             return
         r = self._row
+        currency = signal_currency(r)
+        dp = price_decimals(r.get("latest_close"))
+        tgt_key = "next_day_target" if self._horizon == "next_day" else "swing_target"
+        stop_key = "next_day_stop_loss" if self._horizon == "next_day" else "swing_stop_loss"
+        score_key = "next_day_score" if self._horizon == "next_day" else "swing_score"
         text = (
-            f"{r.get('symbol')} ({r.get('company', '')}) | Session {r.get('feature_session')}\n"
-            f"Close: {fmt_num(r.get('latest_close'), 2)} | Target: {fmt_num(r.get('next_day_target'), 2)} | "
-            f"Stop: {fmt_num(r.get('next_day_stop_loss'), 2)} | ND Score: {fmt_num(r.get('next_day_score'), 1)}"
+            f"{r.get('symbol')} ({r.get('company', '')}) | Session {r.get('feature_session')} | "
+            f"Horizon {self._horizon} | Currency {currency or 'Unknown'}\n"
+            f"Close: {fmt_price(r.get('latest_close'), currency, decimals=dp)} | "
+            f"Target: {fmt_price(r.get(tgt_key), currency, decimals=dp)} | "
+            f"Stop: {fmt_price(r.get(stop_key), currency, decimals=dp)} | "
+            f"Score: {fmt_num(r.get(score_key), 1)}/100"
         )
         cb = QApplication.clipboard()
         if cb is not None:

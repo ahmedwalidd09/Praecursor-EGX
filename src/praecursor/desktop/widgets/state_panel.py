@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
 
 class StatePanel(QFrame):
@@ -67,6 +67,8 @@ def build_metric_card(title: str, value: str, subtitle: str = "") -> tuple[QFram
     """Build a crisp KPI card returning (frame, value_label, subtitle_label)."""
     card = QFrame()
     card.setProperty("card", True)
+    card.setMinimumWidth(0)
+    card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     layout = QVBoxLayout(card)
     layout.setContentsMargins(16, 14, 16, 14)
     layout.setSpacing(4)
@@ -78,6 +80,7 @@ def build_metric_card(title: str, value: str, subtitle: str = "") -> tuple[QFram
 
     value_lbl = QLabel(value)
     value_lbl.setProperty("role", "kpi")
+    value_lbl.setWordWrap(True)
     value_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     layout.addWidget(value_lbl)
 

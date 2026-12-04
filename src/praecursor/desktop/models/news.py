@@ -76,9 +76,10 @@ class NewsFilterProxyModel(QSortFilterProxyModel):
             return False
         if self._bucket == "official":
             kind = str(item.get("source_kind") or "").lower()
-            if kind not in ("official", "regulator", "exchange"):
+            src = str(item.get("source") or "").lower()
+            if kind not in ("official_disclosure", "official", "regulator", "exchange") and src != "egx":
                 return False
-        elif self._bucket == "local_ai" and not item.get("local_enriched"):
+        elif self._bucket in ("local_retained", "local_ai") and not item.get("local_enriched"):
             return False
 
         if self._query:

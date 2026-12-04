@@ -22,12 +22,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from praecursor.desktop.models.candidates import fmt_num
+from praecursor.desktop.models.candidates import fmt_pct, fmt_price, price_decimals
 from praecursor.desktop.models.history import (
+    IDENTITY_ROLE,
     HistoryFilterProxyModel,
     HistoryTableModel,
     export_history_csv,
     export_history_json,
+    history_row_identity,
+    target_touch_label,
+    trade_category_label,
 )
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
 from praecursor.desktop.services.settings import exports_dir
@@ -130,7 +134,7 @@ class HistoryPage(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
         self.chart = PriceChartWidget(default_bars=60, parent=self)
-        self.chart.later_bars_toggle.setChecked(True)
+        self.chart.later_bars_toggle.setChecked(False)
         self.chart.statusMessage.connect(self.statusMessage.emit)
         right_layout.addWidget(self.chart, 1)
 
@@ -141,6 +145,7 @@ class HistoryPage(QWidget):
         self.detail_label = QLabel("Select a historical prediction row to inspect signal levels and outcomes.")
         self.detail_label.setProperty("role", "secondary")
         self.detail_label.setWordWrap(True)
+        self.detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         d_layout.addWidget(self.detail_label, 1)
         self.open_live_btn = QPushButton("Open Live Candidate")
         self.open_live_btn.setEnabled(False)
@@ -149,8 +154,12 @@ class HistoryPage(QWidget):
         right_layout.addWidget(detail_card)
 
         splitter.addWidget(right)
-        splitter.setSizes([660, 540])
+        splitter.setSizes([680, 520])
         self._selected_symbol = ""
+        self._selected_identity: tuple[Any, str, str, str] | None = None
+
+        self._proxy.modelReset.connect(self._reselect_or_handle_missing)
+        self._proxy.layoutChanged.connect(self._reselect_or_handle_missing)
 
     def focus_search(self) -> None:
         self.search_input.setFocus()
@@ -177,24 +186,78 @@ class HistoryPage(QWidget):
         win_rate = outcomes.get("trade_win_rate")
         win_pct = f"{float(win_rate) * 100.0:.1f}%" if isinstance(win_rate, (int, float)) else "—"
         self.summary_label.setText(
-            f"Verified predictions: {outcomes.get('total', len(history))}   ·   "
+            f"Verified next-session predictions: {outcomes.get('total', len(history))}   ·   "
             f"Hits: {outcomes.get('hits', 0)} ({hit_pct})   ·   "
             f"Executable trades: {outcomes.get('executable_trades', 0)} (win rate {win_pct})   ·   "
+            f"Horizon coverage: Next session only   ·   "
             f"Verified through: {(snapshot or {}).get('verified_through', '—')}"
         )
-        if self._proxy.rowCount() > 0:
-            first = self._proxy.index(0, 0)
-            self.table.selectionModel().setCurrentIndex(
-                first, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
-            )
-            self._on_row_selected(first, None)
+        self._reselect_or_handle_missing(initial=True)
 
     def _on_search_changed(self, text: str) -> None:
         self._proxy.set_search(text)
+        self._reselect_or_handle_missing()
 
     def _set_status(self, key: str) -> None:
         self._status_btns[key].setChecked(True)
         self._proxy.set_status(key)
+        self._reselect_or_handle_missing()
+
+    def _find_proxy_row_by_identity(self, target_id: tuple[Any, str, str, str]) -> int | None:
+        for r in range(self._proxy.rowCount()):
+            idx = self._proxy.index(r, 0)
+            if idx.data(IDENTITY_ROLE) == target_id:
+                return r
+        return None
+
+    def _reselect_or_handle_missing(self, *_args, initial: bool = False) -> None:
+        if self._proxy.rowCount() == 0:
+            self.table.selectionModel().clearSelection()
+            self._clear_detail(
+                "No historical predictions match the current filter."
+                if self._model.rowCount() > 0
+                else "No historical predictions stored in this snapshot."
+            )
+            return
+
+        if self._selected_identity is not None:
+            matched_row = self._find_proxy_row_by_identity(self._selected_identity)
+            if matched_row is not None:
+                idx = self._proxy.index(matched_row, 0)
+                self.table.selectionModel().setCurrentIndex(
+                    idx, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
+                )
+                self.table.scrollTo(idx)
+                self._on_row_selected(idx, None)
+                return
+            if not initial:
+                # Never silently substitute another symbol, date, or horizon when the selected item disappears
+                prev_run, prev_sess, prev_sym, prev_hor = self._selected_identity
+                self.table.selectionModel().clearSelection()
+                self._clear_detail(
+                    f"Previously selected prediction {prev_sym} (target {prev_sess or '—'}, {prev_hor}, run {prev_run or '—'}) "
+                    f"is no longer present in the current filter/snapshot. Select a row to inspect."
+                )
+                return
+
+        first = self._proxy.index(0, 0)
+        self.table.selectionModel().setCurrentIndex(
+            first, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
+        )
+        self._on_row_selected(first, None)
+
+    def _clear_detail(self, message: str) -> None:
+        self._selected_symbol = ""
+        self.open_live_btn.setEnabled(False)
+        self.detail_label.setText(message)
+        self.chart.set_chart_context(
+            symbol="",
+            bars=[],
+            latest_close=None,
+            target=None,
+            stop_loss=None,
+            source_mode=str((self._snapshot or {}).get("source_mode") or ""),
+        )
 
     def _on_row_selected(self, current, _prev) -> None:
         if not current or not current.isValid():
@@ -204,25 +267,44 @@ class HistoryPage(QWidget):
             return
         sym = str(row.get("symbol") or "")
         self._selected_symbol = sym
+        self._selected_identity = history_row_identity(row)
         self.open_live_btn.setEnabled(bool(sym))
+
+        feature_sess = row.get("feature_session")
+        target_sess = row.get("session")
+        currency = row.get("quote_currency")
+        dp = price_decimals(row.get("reference"))
         charts = (self._snapshot or {}).get("charts") or {}
+
         self.chart.set_chart_context(
             symbol=sym,
             bars=charts.get(sym) or [],
-            latest_close=row.get("entry_price"),
-            target=row.get("target_price"),
-            stop_loss=row.get("stop_loss_price"),
-            cutoff_session=row.get("session"),
-            policy=str(row.get("horizon") or "next_day"),
+            latest_close=row.get("reference"),
+            target=row.get("target"),
+            stop_loss=row.get("stop"),
+            cutoff_session=feature_sess,
+            cutoff_missing=(feature_sess is None),
+            target_session=target_sess,
+            currency=currency,
+            policy=str(row.get("plan_version") or row.get("horizon") or "next_day"),
             source_mode=str((self._snapshot or {}).get("source_mode") or ""),
         )
+
+        touch_txt = target_touch_label(row.get("status"))
+        cat_txt = trade_category_label(row.get("trade_category"))
+        cur_txt = currency or "Unknown currency"
+        ver_note = f"Verified {row.get('resolved_session')}" if row.get("session_confirmed") else (row.get("outcome_status") or "Pending")
         self.detail_label.setText(
-            f"{sym} ({row.get('session')}) -> Target {row.get('target_session', '—')} · "
-            f"Status: {str(row.get('status') or '—').upper()} · "
-            f"Entry {fmt_num(row.get('entry_price'), 2)} · "
-            f"Target {fmt_num(row.get('target_price'), 2)} · "
-            f"Stop {fmt_num(row.get('stop_loss_price'), 2)} · "
-            f"Actual Close {fmt_num(row.get('actual_close'), 2)} ({fmt_num(row.get('return_pct'), 2, '%')})"
+            f"{sym} · Decision {feature_sess or 'Unavailable'} → Target {target_sess or '—'} "
+            f"(Run {row.get('run_id') or '—'} · Plan {row.get('plan_version') or '—'} · {cur_txt})\n"
+            f"Target Touch: {touch_txt} · Trade Category: {cat_txt} ({ver_note})\n"
+            f"Ref {fmt_price(row.get('reference'), currency, decimals=dp)} · "
+            f"Target {fmt_price(row.get('target'), currency, decimals=dp)} · "
+            f"Stop {fmt_price(row.get('stop'), currency, decimals=dp)} · "
+            f"Actual High {fmt_price(row.get('actual_high'), currency, decimals=dp)} · "
+            f"Actual Close {fmt_price(row.get('actual_close'), currency, decimals=dp)} · "
+            f"Close Δ {fmt_pct(row.get('close_change_pct'), 2)} · "
+            f"Net Paper {fmt_pct(row.get('net_return_pct'), 2)}"
         )
 
     def _jump_live(self) -> None:

@@ -98,7 +98,6 @@ def test_controller_coalesces_refreshes_and_shuts_down(qt_app, isolated_env, sam
 
 
 def test_access_gate_isolated_and_telegram_mocked(qt_app, isolated_env, monkeypatch):
-    monkeypatch.delenv("PRAECURSOR_BYPASS_GATE", raising=False)
     assert check_desktop_access() is False
 
     lic_path = isolated_env / "settings" / "whitelist.lic"
@@ -117,6 +116,9 @@ def test_access_gate_isolated_and_telegram_mocked(qt_app, isolated_env, monkeypa
     dlg = AccessGateDialog(license_path=lic_path)
     dlg.pin_input.setText("654321")
     dlg._verify_pin()
+    qt_app.processEvents()
+    dlg._pool.waitForDone(1500)
+    qt_app.processEvents()
     assert lic_path.exists()
     assert check_desktop_access() is True
 
@@ -127,9 +129,13 @@ def test_news_safety_rtl_and_operations_offline(isolated_env):
     assert safe_external_url("file:///C:/Windows/win.ini") is None
     assert contains_arabic("البورصة المصرية") is True
     assert contains_arabic("Commercial Bank") is False
-    assert classify_summary_origin({"local_enriched": True}) == "Local AI summary"
-    assert classify_summary_origin({"summary": "Note", "summary_kind": "cloud_release"}) == "Cloud feed summary"
-    assert classify_summary_origin({"title": "Headline only"}) == "Publisher headline / snippet"
+    assert classify_summary_origin({"summary_kind": "extracted_facts"}) == "Official notice facts"
+    assert classify_summary_origin({"summary_kind": "official_excerpt"}) == "Official notice excerpt"
+    assert classify_summary_origin({"summary_kind": "official_title_only"}) == "Official notice — title only"
+    assert classify_summary_origin({"summary_kind": "personal_rss_excerpt", "local_enriched": True}) == "Publisher excerpt — stored on this device"
+    assert classify_summary_origin({"summary_kind": "personal_rss_headline", "local_enriched": True}) == "Publisher headline — stored on this device"
+    assert classify_summary_origin({"summary_kind": "cloud_topic_index"}) == "Cloud topic / link index"
+    assert classify_summary_origin({"title": "Headline only"}) == "Summary unavailable"
 
     ops = OperationsService().read_cached_only()
     assert len(ops["rows"]) == 7

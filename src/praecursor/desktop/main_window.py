@@ -353,14 +353,21 @@ class MainWindow(QMainWindow):
         if not signals:
             self.show_toast("No ranked shortlist items in the current session.")
             return
+        from praecursor.desktop.models.candidates import fmt_num, fmt_price, price_decimals, signal_currency
+
         lines = [
-            f"Praecursor Shortlist — {self._snapshot.get('price_session', 'Unknown')} -> {self._snapshot.get('target_session', 'Unknown')}"
+            f"Praecursor Shortlist — Run {self._snapshot.get('run_id', '—')} | "
+            f"{self._snapshot.get('price_session', 'Unknown')} -> {self._snapshot.get('target_session', 'Unknown')}"
         ]
         for row in signals[:5]:
+            cur = signal_currency(row)
+            dp = price_decimals(row.get("latest_close"))
             lines.append(
-                f"#{row.get('candidate_rank')} {row.get('symbol')} | Close {row.get('latest_close')} | "
-                f"Target {row.get('next_day_target')} | Stop {row.get('next_day_stop_loss')} | "
-                f"Score {row.get('next_day_score')}"
+                f"#{row.get('candidate_rank')} {row.get('symbol')} | "
+                f"Ref {fmt_price(row.get('latest_close'), cur, decimals=dp)} | "
+                f"Target {fmt_price(row.get('next_day_target'), cur, decimals=dp)} | "
+                f"Stop {fmt_price(row.get('next_day_stop_loss'), cur, decimals=dp)} | "
+                f"Score {fmt_num(row.get('next_day_score'), 1)}/100"
             )
         cb = QApplication.clipboard()
         if cb is not None:
@@ -396,7 +403,13 @@ class MainWindow(QMainWindow):
                 page.update_snapshot(snapshot)
         source_mode = snapshot.get("source_mode") or "Loaded"
         count = len(snapshot.get("signals") or [])
-        self._status_left.setText(f"{source_mode} · {count} tracked signals")
+        if source_mode == "Unavailable" and snapshot.get("sync_error"):
+            stage = snapshot.get("sync_error_stage") or "sync"
+            self._status_left.setText(f"Unavailable ({stage}) · {snapshot.get('sync_error')}")
+        elif snapshot.get("sync_error"):
+            self._status_left.setText(f"{source_mode} · {count} signals · Sync note: {snapshot.get('sync_error')}")
+        else:
+            self._status_left.setText(f"{source_mode} · {count} tracked signals")
 
     def _on_news_loaded(self, news: dict[str, Any]) -> None:
         self._news = news

@@ -15,7 +15,7 @@ CAIRO = ZoneInfo("Africa/Cairo")
 
 
 def format_cairo_stamp(iso_value: str | None) -> str:
-    """Format an ISO timestamp in Africa/Cairo human-readable form."""
+    """Format an ISO timestamp in Africa/Cairo human-readable form (EET/EEST)."""
     if not iso_value:
         return "Unknown"
     try:
@@ -24,7 +24,8 @@ def format_cairo_stamp(iso_value: str | None) -> str:
             dt = dt.replace(tzinfo=CAIRO)
         else:
             dt = dt.astimezone(CAIRO)
-        return dt.strftime("%Y-%m-%d %H:%M EET")
+        tz_label = dt.tzname() or "Cairo"
+        return f"{dt.strftime('%d %b %Y %H:%M')} {tz_label}"
     except ValueError:
         return str(iso_value)[:16]
 
@@ -86,7 +87,14 @@ class SessionStrip(QFrame):
         source_mode = str(snapshot.get("source_mode") or "Cached data")
         stale = bool(snapshot.get("stale"))
         partial = snapshot.get("partial_failures") or []
-        if stale:
+        sync_error = snapshot.get("sync_error")
+        sync_stage = snapshot.get("sync_error_stage")
+
+        if source_mode == "Unavailable":
+            self.source_badge.set_badge("Unavailable", variant="muted")
+        elif stale and source_mode == "Cloud snapshot":
+            self.source_badge.set_badge("Cloud snapshot (Stale)", variant="muted")
+        elif stale:
             self.source_badge.set_badge(f"{source_mode} (Stale)", variant="muted")
         elif source_mode == "Cloud snapshot":
             self.source_badge.set_badge("Cloud snapshot", variant="silver")
@@ -96,14 +104,22 @@ class SessionStrip(QFrame):
         self._fields["price_session"].setText(str(snapshot.get("price_session") or "—"))
         self._fields["target_session"].setText(str(snapshot.get("target_session") or "—"))
         self._fields["verified_through"].setText(str(snapshot.get("verified_through") or "—"))
-        self._fields["updated"].setText(
-            format_cairo_stamp(snapshot.get("snapshot_at") or snapshot.get("scan", {}).get("generated_at"))
+        raw_stamp = snapshot.get("snapshot_at") or (snapshot.get("scan") or {}).get("generated_at")
+        self._fields["updated"].setText(format_cairo_stamp(raw_stamp))
+        run_id = snapshot.get("run_id") or (snapshot.get("scan") or {}).get("run_id")
+        self._fields["updated"].setToolTip(
+            f"Snapshot: {raw_stamp or 'Unknown'} | Run ID: {run_id or '—'} | Feature session: {snapshot.get('feature_session') or '—'}"
         )
         self._fields["policy"].setText(str(snapshot.get("selection_policy") or "—"))
 
         notes: list[str] = []
-        if stale:
-            notes.append("Showing older cached snapshot")
+        if source_mode == "Unavailable":
+            notes.append("Market snapshot unavailable")
+        elif stale:
+            notes.append(f"Older session (expected {snapshot.get('expected_session') or 'latest'})")
         if partial:
             notes.append(f"Partial feed: {', '.join(str(x) for x in partial)}")
+        if sync_error:
+            stage_tag = f"[{sync_stage}] " if sync_stage else ""
+            notes.append(f"Sync issue {stage_tag}{sync_error}")
         self.warning_label.setText(" · ".join(notes))

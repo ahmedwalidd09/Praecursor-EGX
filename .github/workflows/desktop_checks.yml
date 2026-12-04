@@ -4,36 +4,144 @@ on:
   push:
     branches: [main]
     paths:
+      - "pyproject.toml"
       - "src/praecursor/desktop/**"
       - "src/praecursor/cli/desktop.py"
-      - "src/praecursor/reporting/workspace_snapshot.py"
+      - "src/praecursor/reporting/**"
       - "src/praecursor/security/access_gate.py"
       - "tests/desktop/**"
       - "packaging/desktop/**"
+      - "tools/build_desktop.ps1"
+      - "tools/install_desktop.ps1"
       - ".github/workflows/desktop_checks.yml"
   pull_request:
     paths:
+      - "pyproject.toml"
       - "src/praecursor/desktop/**"
+      - "src/praecursor/cli/desktop.py"
+      - "src/praecursor/reporting/**"
+      - "src/praecursor/security/access_gate.py"
       - "tests/desktop/**"
       - "packaging/desktop/**"
+      - "tools/build_desktop.ps1"
+      - "tools/install_desktop.ps1"
+      - ".github/workflows/desktop_checks.yml"
 
 jobs:
-  desktop-tests:
+  desktop-build-and-test:
     runs-on: windows-latest
     env:
       QT_QPA_PLATFORM: offscreen
       PRAECURSOR_ALLOW_MULTI: "1"
       PRAECURSOR_SKIP_INITIAL_FETCH: "1"
-      PRAECURSOR_BYPASS_GATE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install lightweight desktop dependencies
+      - name: Create isolated desktop build venv from declared dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install pytest PySide6-Essentials pandas numpy tzdata beautifulsoup4 certifi
-          python -m pip install --no-deps -e .
+          python -m venv .venv-desktop
+          .\.venv-desktop\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv-desktop\Scripts\python.exe -m pip install -e ".[desktop]" pytest pyinstaller certifi
       - name: Run native desktop tests
-        run: pytest tests/desktop -v
+        run: .\.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v
+      - name: Build portable Windows package
+        shell: pwsh
+        run: .\tools\build_desktop.ps1
+      - name: Inspect bundle and smoke-launch packaged executable with bounded close
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $distDir = Join-Path $PWD "dist\Praecursor"
+          $exePath = Join-Path $distDir "Praecursor.exe"
+          if (-not (Test-Path $exePath)) { throw "Missing $exePath" }
+          if (-not (Test-Path (Join-Path $distDir "_internal\THIRD_PARTY_NOTICES.txt"))) {
+            if (-not (Test-Path (Join-Path $distDir "THIRD_PARTY_NOTICES.txt"))) {
+              throw "Missing THIRD_PARTY_NOTICES.txt in bundle"
+            }
+          }
+          $ciData = Join-Path $env:RUNNER_TEMP "praecursor-ci-smoke"
+          New-Item -ItemType Directory -Path (Join-Path $ciData "settings") -Force | Out-Null
+          $licPath = Join-Path $ciData "settings\whitelist.lic"
+          .\.venv-desktop\Scripts\python.exe -c "import sys; from pathlib import Path; from praecursor.security.access_gate import whitelist_current_machine; ok = whitelist_current_machine('ci-smoke', Path(sys.argv[1])); assert ok" $licPath
+          $env:PRAECURSOR_DATA_DIR = $ciData
+          $env:PRAECURSOR_DISABLE_LOCAL_DB = "1"
+          $env:QT_QPA_PLATFORM = "windows"
+          $proc = Start-Process -FilePath $exePath -WorkingDirectory $env:SystemRoot -PassThru
+          try {
+            $pyScript = '
+            import ctypes, sys, time
+            pid = int(sys.argv[1])
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            SYNCHRONIZE = 0x00100000
+            WM_CLOSE = 0x0010
+            TARGET = "Praecursor \u2014 Market Workspace"
+
+            def find_windows():
+                wins = []
+                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+                def cb(hwnd, lp):
+                    p = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+                    if p.value == pid and user32.IsWindowVisible(hwnd):
+                        n = user32.GetWindowTextLengthW(hwnd)
+                        buf = ctypes.create_unicode_buffer(n + 1)
+                        user32.GetWindowTextW(hwnd, buf, n + 1)
+                        wins.append((hwnd, buf.value))
+                    return True
+                user32.EnumWindows(cb, 0)
+                return wins
+
+            h_proc = kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+            deadline = time.monotonic() + 25.0
+            target_hwnd = None
+            try:
+                while time.monotonic() < deadline:
+                    if h_proc and kernel32.WaitForSingleObject(h_proc, 0) == 0:
+                        raise SystemExit("Packaged executable exited prematurely before main window appeared")
+                    for hwnd, title in find_windows():
+                        if "Device Authorization" in title:
+                            raise SystemExit(f"Unexpected Device Authorization dialog appeared: {title!r}")
+                        if TARGET in title:
+                            target_hwnd = hwnd
+                            break
+                    if target_hwnd is not None:
+                        break
+                    time.sleep(0.25)
+            finally:
+                if h_proc:
+                    kernel32.CloseHandle(h_proc)
+
+            if target_hwnd is None:
+                raise SystemExit("Timed out waiting for Praecursor main window")
+
+            if not user32.PostMessageW(target_hwnd, WM_CLOSE, 0, 0):
+                raise SystemExit("Failed to post WM_CLOSE to Praecursor main window")
+            '
+            $pyScript | .\.venv-desktop\Scripts\python.exe -c 'import textwrap, sys; exec(textwrap.dedent(sys.stdin.read()), {})' $proc.Id
+            if ($LASTEXITCODE -ne 0) {
+              throw "Smoke-launch window probe failed with exit code $LASTEXITCODE"
+            }
+            if (-not $proc.WaitForExit(10000)) {
+              throw "Packaged executable did not exit within 10000ms after WM_CLOSE"
+            }
+            if ($proc.ExitCode -ne 0) {
+              throw "Packaged executable exited with non-zero code $($proc.ExitCode)"
+            }
+            Write-Host "Smoke-launch verified clean exit code $($proc.ExitCode)"
+          } finally {
+            if (-not $proc.HasExited) {
+              $proc.Kill()
+              $proc.WaitForExit(3000) | Out-Null
+            }
+          }
+      - name: Upload portable Windows desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: praecursor-windows-desktop-${{ github.sha }}
+          path: |
+            dist/Praecursor/**
+            packaging/desktop/THIRD_PARTY_NOTICES.txt
+          retention-days: 30

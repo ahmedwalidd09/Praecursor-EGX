@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from praecursor.desktop.models.candidates import fmt_num
+from praecursor.desktop.models.candidates import fmt_num, fmt_price, price_decimals, signal_currency
 from praecursor.desktop.theme import COLORS
 from praecursor.desktop.widgets.source_badge import SourceBadge
 from praecursor.desktop.widgets.state_panel import StatePanel, build_metric_card
@@ -31,6 +31,7 @@ class _ShortlistCard(QFrame):
         super().__init__(parent)
         self._symbol = str(row.get("symbol") or "")
         self.setProperty("card", True)
+        self.setMinimumWidth(0)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(f"Shortlist candidate {self._symbol}")
 
@@ -41,6 +42,7 @@ class _ShortlistCard(QFrame):
         top = QHBoxLayout()
         sym = QLabel(f"#{row.get('candidate_rank')}  {self._symbol}")
         sym.setStyleSheet(f"font-size: 16px; font-weight: 700; color: {COLORS['text_primary']};")
+        sym.setWordWrap(True)
         score_badge = SourceBadge(f"Score {fmt_num(row.get('next_day_score'), 1)}", variant="silver")
         top.addWidget(sym, 1)
         top.addWidget(score_badge)
@@ -51,12 +53,15 @@ class _ShortlistCard(QFrame):
         comp.setWordWrap(True)
         layout.addWidget(comp)
 
+        currency = signal_currency(row)
+        dp = price_decimals(row.get("latest_close"))
         levels = QLabel(
-            f"Close {fmt_num(row.get('latest_close'), 2)}   ·   "
-            f"Target {fmt_num(row.get('next_day_target'), 2)}   ·   "
-            f"Stop {fmt_num(row.get('next_day_stop_loss'), 2)}"
+            f"Ref {fmt_price(row.get('latest_close'), currency, decimals=dp)}   ·   "
+            f"Target {fmt_price(row.get('next_day_target'), currency, decimals=dp)}   ·   "
+            f"Stop {fmt_price(row.get('next_day_stop_loss'), currency, decimals=dp)}"
         )
         levels.setProperty("mono", True)
+        levels.setWordWrap(True)
         layout.addWidget(levels)
 
         reasons = row.get("selection_reasons") or row.get("next_day_reasons") or []
@@ -84,6 +89,7 @@ class OverviewPage(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         outer.addWidget(scroll)
 
@@ -94,7 +100,8 @@ class OverviewPage(QWidget):
         scroll.setWidget(body)
 
         # KPI Summary Row
-        kpi_row = QHBoxLayout()
+        kpi_row = QGridLayout()
+        kpi_row.setContentsMargins(0, 0, 0, 0)
         kpi_row.setSpacing(10)
         c1, self._kpi_signals_val, self._kpi_signals_sub = build_metric_card(
             "Tracked Universe", "—", "Signals in active session"
@@ -108,8 +115,9 @@ class OverviewPage(QWidget):
         c4, self._kpi_val_val, self._kpi_val_sub = build_metric_card(
             "Model Readiness Gate", "—", "Rolling validation & promotion"
         )
-        for card in (c1, c2, c3, c4):
-            kpi_row.addWidget(card, 1)
+        for idx, card in enumerate((c1, c2, c3, c4)):
+            kpi_row.addWidget(card, 0, idx)
+            kpi_row.setColumnStretch(idx, 1)
         self._root.addLayout(kpi_row)
 
         # Original Top Five Section
@@ -127,12 +135,16 @@ class OverviewPage(QWidget):
         self._shortlist_layout = QGridLayout(self._shortlist_container)
         self._shortlist_layout.setContentsMargins(0, 0, 0, 0)
         self._shortlist_layout.setSpacing(10)
+        self._shortlist_layout.setColumnStretch(0, 1)
+        self._shortlist_layout.setColumnStretch(1, 1)
         self._root.addWidget(self._shortlist_container)
 
         self._empty_panel = StatePanel(
             "Waiting for market snapshot",
             "Cached cloud snapshots and local verified runs appear here automatically. Refresh view if offline.",
+            action_label="Open Operations",
         )
+        self._empty_panel.actionRequested.connect(lambda: self.openRouteRequested.emit("operations"))
         self._root.addWidget(self._empty_panel)
 
         # Two-column bottom briefing: Disclosures & News Highlights
@@ -193,6 +205,18 @@ class OverviewPage(QWidget):
         if not snapshot or not snapshot.get("signals"):
             self._empty_panel.setVisible(True)
             self._shortlist_container.setVisible(False)
+            if snapshot and snapshot.get("source_mode") == "Unavailable":
+                err = snapshot.get("sync_error") or "Cloud release snapshot could not be retrieved."
+                stage = snapshot.get("sync_error_stage") or "sync"
+                self._empty_panel.set_state(
+                    "Market snapshot unavailable",
+                    f"Sync stopped at stage '{stage}': {err}. Check network access or inspect Operations.",
+                )
+            elif snapshot and snapshot.get("signals") == []:
+                self._empty_panel.set_state(
+                    "No signals published in snapshot",
+                    f"Source mode: {snapshot.get('source_mode') or 'Unknown'}. No candidate rows were returned.",
+                )
             return
 
         self._empty_panel.setVisible(False)
@@ -200,40 +224,53 @@ class OverviewPage(QWidget):
 
         signals = snapshot.get("signals") or []
         shortlist = [r for r in signals if r.get("candidate_rank")]
-        self._kpi_signals_val.setText(str(len(signals)))
-        self._kpi_signals_sub.setText(f"{len(shortlist)} shortlisted · price session {snapshot.get('price_session', '—')}")
+        paper = snapshot.get("paper") or {}
+        paper_orders = paper.get("orders") or []
+        paper_eligible = sum(
+            1 for o in paper_orders if isinstance(o, dict) and str(o.get("decision") or "").lower() == "eligible"
+        )
+        history = snapshot.get("history") or []
+        unresolved_count = sum(1 for h in history if h.get("status") in ("pending", "unverified"))
+        run_id = snapshot.get("run_id") or (snapshot.get("scan") or {}).get("run_id") or "—"
+
+        self._kpi_signals_val.setText(f"{len(shortlist)} / {len(signals)}")
+        self._kpi_signals_sub.setText(
+            f"Run {run_id} · {paper_eligible} paper-eligible · price session {snapshot.get('price_session', '—')}"
+        )
 
         outcomes = snapshot.get("outcomes") or {}
         hit_rate = outcomes.get("target_hit_rate")
         hit_txt = f"{float(hit_rate) * 100.0:.1f}%" if isinstance(hit_rate, (int, float)) else "—"
         self._kpi_hits_val.setText(hit_txt)
         self._kpi_hits_sub.setText(
-            f"{outcomes.get('hits', 0)} hits / {outcomes.get('total', 0)} checked · "
-            f"{outcomes.get('executable_trades', 0)} executable"
+            f"{outcomes.get('hits', 0)} hits / {outcomes.get('total', 0)} resolved · "
+            f"{unresolved_count} pending/unverified"
         )
 
-        paper = snapshot.get("paper") or {}
         equity = paper.get("equity")
-        self._kpi_paper_val.setText(f"{fmt_num(equity, 0)} EGP" if equity is not None else "—")
+        eq_cur = next((signal_currency(r) for r in shortlist if signal_currency(r)), None)
+        self._kpi_paper_val.setText(fmt_price(equity, eq_cur, decimals=0) if equity is not None else "—")
         self._kpi_paper_sub.setText(
-            f"Net {fmt_num(paper.get('net_return_pct'), 2, '%')} · Max DD {fmt_num(paper.get('max_drawdown_pct'), 2, '%')}"
+            f"Net {fmt_num(paper.get('net_return_pct'), 2, '%', signed=True)} · "
+            f"Max DD {fmt_num(paper.get('max_drawdown_pct'), 2, '%')}"
         )
 
         val = snapshot.get("validation") or {}
         nd_val = val.get("next_day") if isinstance(val.get("next_day"), dict) else {}
-        status = nd_val.get("status") or nd_val.get("decision") or ("Ready" if val else "Pending")
-        self._kpi_val_val.setText(str(status).capitalize())
+        status = nd_val.get("status") or ("Promoted" if nd_val.get("promoted") else ("Unavailable" if not val else "Pending"))
+        self._kpi_val_val.setText(str(status).replace("_", " ").capitalize())
         self._kpi_val_sub.setText(f"Policy: {snapshot.get('selection_policy') or '—'}")
 
         if shortlist:
             for idx, row in enumerate(shortlist[:5]):
                 card = _ShortlistCard(row, self._shortlist_container)
                 card.clicked.connect(self.openCandidateRequested.emit)
-                self._shortlist_layout.addWidget(card, idx // 3, idx % 3)
+                self._shortlist_layout.addWidget(card, idx // 2, idx % 2)
         else:
             fallback = StatePanel(
                 "No Top 5 shortlist promoted for this session",
-                "Inspect eligible and all signals inside the Candidates workspace.",
+                f"Source: {snapshot.get('source_mode') or '—'} · Policy: {snapshot.get('selection_policy') or '—'}. "
+                "Zero qualifying names were ranked; inspect all tracked signals inside Candidates.",
                 action_label="Open Candidates",
             )
             fallback.actionRequested.connect(lambda: self.openRouteRequested.emit("candidates"))
@@ -242,7 +279,8 @@ class OverviewPage(QWidget):
         events = (snapshot.get("disclosures") or {}).get("events") or []
         if events:
             lines = [
-                f"• {e.get('symbol', 'EGX')} ({e.get('published_date', e.get('session', '—'))}): {e.get('title') or e.get('category', 'Notice')}"
+                f"• {e.get('symbol') or 'EGX'} ({str(e.get('published_at') or e.get('published_date') or e.get('session') or '—')[:10]}): "
+                f"{e.get('title') or e.get('event_type') or 'Notice'}"
                 for e in events[:5]
             ]
             self._disclosures_body.setText("\n".join(lines))

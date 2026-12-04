@@ -24,6 +24,7 @@ from praecursor.desktop.models.candidates import (
     SYMBOL_ROLE,
     CandidatesFilterProxyModel,
     CandidatesTableModel,
+    signal_currency,
 )
 from praecursor.desktop.services.settings import DesktopSettings
 from praecursor.desktop.widgets.candidate_detail import CandidateDetailPanel
@@ -43,6 +44,7 @@ class CandidatesPage(QWidget):
         self._settings = settings
         self._snapshot: dict[str, Any] | None = None
         self._selected_symbol: str | None = None
+        self._horizon: str = "next_day"
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -67,6 +69,17 @@ class CandidatesPage(QWidget):
             self._bucket_btns[key] = btn
             bar.addWidget(btn)
         self._bucket_btns["shortlist"].setChecked(True)
+
+        self._horizon_group = QButtonGroup(self)
+        self._horizon_btns: dict[str, QPushButton] = {}
+        for key, label in (("next_day", "Next session"), ("swing", "20 sessions")):
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _=False, k=key: self._set_horizon(k))
+            self._horizon_group.addButton(btn)
+            self._horizon_btns[key] = btn
+            bar.addWidget(btn)
+        self._horizon_btns["next_day"].setChecked(True)
 
         self.count_label = QLabel("0 visible")
         self.count_label.setProperty("role", "muted")
@@ -160,12 +173,25 @@ class CandidatesPage(QWidget):
     def update_snapshot(self, snapshot: dict[str, Any] | None) -> None:
         self._snapshot = snapshot
         signals = (snapshot or {}).get("signals") or []
-        self._model.set_rows(signals)
+        orders = ((snapshot or {}).get("paper") or {}).get("orders") or []
+        self._model.set_rows(
+            signals,
+            paper_orders=orders,
+            target_session=(snapshot or {}).get("target_session"),
+        )
         has_shortlist = any(r.get("candidate_rank") is not None for r in signals)
         if signals and not has_shortlist and self._bucket_btns["shortlist"].isChecked():
             self._set_bucket("all")
         self._update_count()
         self._reselect_or_first()
+
+    def _set_horizon(self, key: str) -> None:
+        if key not in ("next_day", "swing"):
+            return
+        self._horizon = key
+        self._horizon_btns[key].setChecked(True)
+        self._model.set_horizon(key)
+        self._load_row_details(self.table.selectionModel().currentIndex())
 
     def _set_bucket(self, key: str) -> None:
         self._bucket_btns[key].setChecked(True)
@@ -223,18 +249,25 @@ class CandidatesPage(QWidget):
             return
         sym = str(row.get("symbol") or "")
         self._selected_symbol = sym
-        self.detail.set_candidate(row, self._snapshot)
+        self.detail.set_candidate(row, self._snapshot, horizon=self._horizon)
         charts = (self._snapshot or {}).get("charts") or {}
         bars = charts.get(sym) or []
         shortlist = row.get("shortlist") or {}
+        plans = row.get("plans") or {}
+        active_plan = plans.get(self._horizon) if isinstance(plans.get(self._horizon), dict) else {}
+        tgt_key = "next_day_target" if self._horizon == "next_day" else "swing_target"
+        stop_key = "next_day_stop_loss" if self._horizon == "next_day" else "swing_stop_loss"
+        policy = str(active_plan.get("policy") or shortlist.get("policy") or (self._snapshot or {}).get("selection_policy") or "")
         self.chart.set_chart_context(
             symbol=sym,
             bars=bars,
             latest_close=row.get("latest_close"),
-            target=row.get("next_day_target"),
-            stop_loss=row.get("next_day_stop_loss"),
+            target=row.get(tgt_key),
+            stop_loss=row.get(stop_key),
             adaptive_levels=row.get("adaptive_levels"),
             cutoff_session=row.get("feature_session"),
-            policy=str(shortlist.get("policy") or (self._snapshot or {}).get("selection_policy") or ""),
+            target_session=(self._snapshot or {}).get("target_session"),
+            currency=signal_currency(row),
+            policy=policy,
             source_mode=str((self._snapshot or {}).get("source_mode") or ""),
         )

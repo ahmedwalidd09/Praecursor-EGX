@@ -67,10 +67,11 @@ def test_csv_formula_escaping_prevents_injection(tmp_path):
     assert escape_csv_cell("-2.37") == "-2.37"
 
     out_csv = tmp_path / "hist.csv"
-    export_history_csv([{"symbol": "=BAD", "return_pct": -1.5, "status": "+HACK"}], out_csv)
+    export_history_csv([{"symbol": "=BAD", "net_return_pct": -1.5, "status": "+HACK"}], out_csv)
     content = out_csv.read_text(encoding="utf-8")
     assert "'=BAD" in content
     assert "'+HACK" in content
+    assert "-1.5" in content
 
 
 def test_chart_gap_detection_cutoff_shadow_and_png(qt_app, isolated_env, sample_snapshot, tmp_path):

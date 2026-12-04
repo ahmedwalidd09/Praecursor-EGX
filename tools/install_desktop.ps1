@@ -13,11 +13,20 @@ $settingsDir = Join-Path $workDir 'settings'
 if (-not (Test-Path -LiteralPath $settingsDir)) {
     New-Item -ItemType Directory -Path $settingsDir -Force | Out-Null
 }
-# Preserve existing authorized device license when migrating from legacy repo launcher
+# Validate existing repository device license against this workstation before migrating
 $repoLicense = Join-Path $repoRoot 'data\whitelist.lic'
 $userLicense = Join-Path $settingsDir 'whitelist.lic'
 if ((Test-Path -LiteralPath $repoLicense) -and (-not (Test-Path -LiteralPath $userLicense))) {
-    Copy-Item -LiteralPath $repoLicense -Destination $userLicense -Force
+    $venvPython = Join-Path $repoRoot '.venv-desktop\Scripts\python.exe'
+    if (Test-Path -LiteralPath $venvPython) {
+        $validLic = & $venvPython -c "import sys; from pathlib import Path; from praecursor.security.access_gate import is_machine_whitelisted; print('VALID' if is_machine_whitelisted(Path(sys.argv[1])) else 'INVALID')" $repoLicense
+        if ($validLic -eq 'VALID') {
+            Copy-Item -LiteralPath $repoLicense -Destination $userLicense -Force
+            Write-Output "Validated and migrated workstation license to $userLicense"
+        } else {
+            Write-Warning "Existing repository whitelist.lic is not valid for this workstation; skipping migration."
+        }
+    }
 }
 
 $desktopPath = [Environment]::GetFolderPath('Desktop')

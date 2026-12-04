@@ -8,8 +8,9 @@ import math
 from pathlib import Path, PurePosixPath
 import sqlite3
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from threading import Lock
+from threading import Lock, local as thread_local
 from time import monotonic
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
@@ -51,9 +52,10 @@ PLAN_FIELDS = ("policy", "horizon_sessions", "status", "atr14", "target_reason",
                "gross_reward_risk", "net_reward_risk", "scenario_cost_bps")
 SHORTLIST_FIELDS = ("policy", "as_of", "status", "currency", "exclusion")
 HISTORY_FIELDS = (
-    "symbol", "company", "session", "published_at", "candidate_rank", "reference", "target",
-    "actual_high", "actual_close", "close_change_pct", "status", "trade_category", "net_return_pct",
-    "outcome_status", "quote_currency", "session_confirmed",
+    "run_id", "symbol", "company", "session", "feature_session", "published_at", "candidate_rank",
+    "horizon", "reference", "target", "stop", "actual_high", "actual_close", "close_change_pct",
+    "status", "trade_category", "net_return_pct", "outcome_status", "quote_currency",
+    "session_confirmed", "resolved_session", "plan_version", "selection_policy",
 )
 PERFORMANCE_FIELDS = (
     "status", "sessions", "selections", "mean_net_return_pct", "universe_mean_net_return_pct",
@@ -321,8 +323,25 @@ def decode(payload, now):
     return validate(json.loads(payload, parse_constant=reject_constant), now)
 
 
+class WorkspaceCancelled(ValueError):
+    """Raised when an active workspace download/projection is cancelled."""
+
+
+_CANCEL_LOCAL = thread_local()
+
+
+def _check_cancelled():
+    fn = getattr(_CANCEL_LOCAL, "fn", None)
+    if fn is not None and fn():
+        raise WorkspaceCancelled("Workspace refresh cancelled")
+
+
 def copy_bounded(source, destination, limit, deadline):
-    while chunk := source.read(128 * 1024):
+    while True:
+        _check_cancelled()
+        chunk = source.read(128 * 1024)
+        if not chunk:
+            break
         limit -= len(chunk)
         if limit < 0 or monotonic() > deadline:
             raise ValueError("Workspace download exceeded limits")
@@ -332,8 +351,8 @@ def copy_bounded(source, destination, limit, deadline):
 def release_asset(url, path, limit):
     request = Request(url, headers={"User-Agent": "Praecursor-EGX workspace"})
     opener = build_opener(GitHubAssetRedirect(url))
-    with open_with_retry(request, opener=opener, timeout=12) as response, path.open("wb") as output:
-        copy_bounded(response, output, limit, monotonic() + 45)
+    with open_with_retry(request, opener=opener, timeout=15) as response, path.open("wb") as output:
+        copy_bounded(response, output, limit, monotonic() + 120)
 
 
 def _fetch_release_asset(tag, expected_url, max_bytes):
@@ -422,8 +441,11 @@ def cloud_projection(as_of, identity, digest, previous=None):
                     if not isinstance(candidate, dict):
                         raise ValueError("Validation report must be a JSON object")
                     (path / f"{horizon}_validation.json").write_bytes(raw)
-        except (OSError, ValueError, BadZipFile, json.JSONDecodeError):
+        except (OSError, ValueError, BadZipFile, json.JSONDecodeError) as exc:
+            if isinstance(exc, WorkspaceCancelled):
+                raise
             partial_failures.append("Model validation metadata unavailable")
+        _check_cancelled()
         return projection(database, path, as_of, identity, partial_failures=partial_failures)
 
 
@@ -462,6 +484,21 @@ class WorkspaceFeed:
         self.state = None
         self.cached = False
         self.next_check = 0
+        self.last_error = None
+        self.last_error_stage = None
+
+    @staticmethod
+    def _classify_error(exc, stage):
+        if isinstance(exc, WorkspaceCancelled):
+            return "cancelled", "Refresh cancelled"
+        if isinstance(exc, (HTTPError, URLError, TimeoutError, OSError)) and stage in ("network_or_asset", "projection"):
+            return "network_or_asset", f"{type(exc).__name__}: {str(exc)[:180]}"
+        if stage == "projection" and (
+            isinstance(exc, (BadZipFile, sqlite3.Error, EOFError))
+            or any(tok in str(exc).lower() for tok in ("digest", "download", "archive", "redirect", "integrity", "schema"))
+        ):
+            return "archive_or_digest", f"{type(exc).__name__}: {str(exc)[:180]}"
+        return stage, f"{type(exc).__name__}: {str(exc)[:180]}"
 
     def _refresh(self, now):
         self.cached = True
@@ -471,36 +508,82 @@ class WorkspaceFeed:
                     self.state = decode(saved.read(MAX_BYTES + 1), now)
             except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
                 pass
+        stage = "network_or_asset"
         try:
+            _check_cancelled()
             identity, as_of, digest = asset_metadata()
             if self.state is None or identity != self.state["asset_identity"]:
-                state = validate(cloud_projection(as_of, identity, digest, self.state), now)
+                stage = "projection"
+                projected = cloud_projection(as_of, identity, digest, self.state)
+                stage = "validation"
+                state = validate(projected, now)
                 if not advances(state, self.state):
+                    self.last_error_stage = "validation"
+                    self.last_error = "Cloud snapshot did not advance cached sessions"
                     return False
+                stage = "cache_write"
                 payload = json.dumps(state, ensure_ascii=False, allow_nan=False).encode()
                 if len(payload) > MAX_BYTES:
                     raise ValueError("Projected workspace exceeds cache limit")
                 atomic_write(self.cache_path, payload)
                 self.state = state
             self.cached = False
+            self.last_error = None
+            self.last_error_stage = None
             return True
-        except (OSError, EOFError, sqlite3.Error, KeyError, TypeError, ValueError, StopIteration, json.JSONDecodeError):
+        except (OSError, EOFError, sqlite3.Error, KeyError, TypeError, ValueError, StopIteration, json.JSONDecodeError) as exc:
+            err_stage, err_msg = self._classify_error(exc, stage)
+            self.last_error_stage = err_stage
+            self.last_error = err_msg
             return False
 
-    def read(self, local_database=None):
+    def read(self, local_database=None, *, allow_default_local_db=True, cancel_check=None):
         now = datetime.now(timezone.utc)
-        with self.lock:
-            if monotonic() >= self.next_check:
-                ok = self._refresh(now)
-                self.next_check = monotonic() + (CHECK_INTERVAL if ok else RETRY_INTERVAL)
-            state = self.state
-            cached = self.cached
+        prev_cancel = getattr(_CANCEL_LOCAL, "fn", None)
+        _CANCEL_LOCAL.fn = cancel_check
+        try:
+            with self.lock:
+                if monotonic() >= self.next_check:
+                    ok = self._refresh(now)
+                    self.next_check = monotonic() + (CHECK_INTERVAL if ok else RETRY_INTERVAL)
+                state = self.state
+                cached = self.cached
+                sync_error = self.last_error
+                sync_error_stage = self.last_error_stage
+        finally:
+            _CANCEL_LOCAL.fn = prev_cancel
         if state is None:
+            if local_database is None and not allow_default_local_db:
+                return dict(
+                    signals=[],
+                    scan=None,
+                    price_session=None,
+                    expected_session=completed_session(now).isoformat(),
+                    outcomes={},
+                    validation={},
+                    model_status="Technical scoring",
+                    stale=True,
+                    history=[],
+                    paper={},
+                    disclosures={},
+                    research={},
+                    charts={},
+                    source_mode="Unavailable",
+                    partial_failures=[],
+                    sync_error=sync_error,
+                    sync_error_stage=sync_error_stage,
+                )
             data = overview(local_database) if local_database else overview()
             if not data["signals"]:
                 data["validation"] = {}
                 data["charts"] = {}
-                return dict(data, source_mode="Unavailable", partial_failures=[])
+                return dict(
+                    data,
+                    source_mode="Unavailable",
+                    partial_failures=[],
+                    sync_error=sync_error,
+                    sync_error_stage=sync_error_stage,
+                )
             if "charts" not in data:
                 from praecursor.storage.database import DATABASE
 
@@ -520,7 +603,13 @@ class WorkspaceFeed:
                         except (OSError, sqlite3.Error, ValueError):
                             charts = {}
                 data["charts"] = charts
-            return dict(data, source_mode="Local data", partial_failures=[])
+            return dict(
+                data,
+                source_mode="Local data",
+                partial_failures=[],
+                sync_error=sync_error,
+                sync_error_stage=sync_error_stage,
+            )
         data = state["data"]
         expected = completed_session(now).isoformat()
         stale = state["feature_session"] != expected or (data.get("price_session") or "") < expected
@@ -533,4 +622,6 @@ class WorkspaceFeed:
                     selection_policy=state["selection_policy"],
                     plan_versions=state.get("plan_versions", {}),
                     partial_failures=state.get("partial_failures", []),
+                    sync_error=sync_error,
+                    sync_error_stage=sync_error_stage,
                     stale=stale)

@@ -48,7 +48,7 @@ Exact mapping from `src/praecursor/ml/features.py` (`INDICATOR_TO_FEATURE`):
 
 ## 2. Native Windows Desktop Module Map (`src/praecursor/desktop/`, `v0.5.0`)
 
-- **Entry & Window**: `app.py` (DI hooks `access_checker`, `gate_factory`; single-instance focus), `main_window.py`, `navigation.py`, `theme.py` (charcoal/silver tokens + `#E5E5E5` plot canvas).
+- **Entry & Window**: `app.py` (DI hooks `access_checker`, `gate_factory`; single-instance focus), `main_window.py`, `navigation.py`, `theme.py` (charcoal/silver tokens, slim 10px monochrome scrollbars, and `#E5E5E5` plot canvas).
 - **Controllers & Services**:
   - `controllers/workspace.py` (`QThreadPool` async sync + shutdown cancellation)
   - `services/workspace.py` (`WorkspaceDataService`, validates caches via `workspace_snapshot.decode()`)
@@ -69,7 +69,7 @@ Exact mapping from `src/praecursor/ml/features.py` (`INDICATOR_TO_FEATURE`):
 - `news.yml` — Daily `06:20, 12:20, 18:20 UTC` (market headlines & regulator topic index)
 - `weekly_review.yml` — Thu `20:15 UTC` & Fri `08:15 UTC` (weekly attribution & `indicator-study-v1`)
 - `automation_watchdog.yml` — Daily `21:45–23:45 UTC` (missed/failed schedule recovery dispatch)
-- `ci.yml` / `desktop_checks.yml` / `automation_alerts.yml` — Offline suites, Windows bundle build + smoke launch, failure alerts.
+- `ci.yml` / `desktop_checks.yml` / `automation_alerts.yml` — Offline suites, Windows bundle build + smoke launch + tagged `v*.*.*` release zip (`Praecursor-vX.Y.Z-win64.zip` + `SHA256SUMS.txt`), failure alerts.
 
 ---
 

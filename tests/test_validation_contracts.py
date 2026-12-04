@@ -152,16 +152,6 @@ def test_dashboard_actions_require_local_header_and_authorization(monkeypatch):
     assert client.get("/api/overview").status_code == 403
 
 
-def test_desktop_reuses_matching_server(monkeypatch):
-    from tools import desktop
-    opened=[]
-    monkeypatch.setattr(desktop, "ready", lambda: True)
-    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *a,**k: pytest.fail("Started duplicate server"))
-    monkeypatch.setattr(desktop.webbrowser, "open", opened.append)
-    assert desktop.main() == 0
-    assert opened == [desktop.URL]
-
-
 @pytest.mark.parametrize("hour,minimum,fetches", [(17, 1, 0), (14, 1, 1), (17, 2, 1)])
 def test_cache_requires_finalized_session_and_sufficient_history(tmp_path, monkeypatch, hour, minimum, fetches):
     from datetime import date

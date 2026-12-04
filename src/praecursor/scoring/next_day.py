@@ -327,9 +327,6 @@ def calculate_next_day_prediction(
         reasons.append(f"Plan unavailable · {target_desc} / {stop_desc}")
         calibrated_probability = None
 
-    # Kronos remains available through tools/predict_kronos.py for research.
-    # Production ranking requires held-out evidence before adding its forecasts.
-
     # Step 3: EGX Liquidity & Fill Feasibility Analysis
     turnover_val = values.get("AvgTurnover20", 0.0)
     if _missing(turnover_val) or float(turnover_val) <= 0:

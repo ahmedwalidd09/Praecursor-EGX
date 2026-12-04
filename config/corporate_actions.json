@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "policy": "Authoritative EGX corporate actions only. Factors adjust post-action bars back to pre-action signal basis (post_bar / price_factor). Unverified cash capital increases, cash dividends, and missing-ratio attachments must stay unresolved (verified=false).",
+  "actions": [
+    {
+      "symbol": "EASB",
+      "effective_session": "2026-12-17",
+      "action_type": "stock_dividend",
+      "ratio_text": "1 Share for each 4 Underlying Shares",
+      "price_factor": 0.8,
+      "verified": true,
+      "status": "verified",
+      "event_id": "disclosureNews:299009",
+      "isin": "EGS681D1C010",
+      "source_url": "https://beta.egx.com.eg/en/media-center?tab=disclosure&newsCode=299009&openNewsDetails=1",
+      "notes": "Official EGX stock dividend notice (Listing Date 2026-12-02, Due Date 2026-12-16, Ex-Dividend Date 2026-12-17). Factor 4/(4+1)=0.8 converts post-ex prices back to pre-ex basis."
+    }
+  ]
+}

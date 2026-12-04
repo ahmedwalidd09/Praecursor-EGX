@@ -36,6 +36,12 @@ def track_outcomes(db_path: Path | str | None = None, csv_path: Path | str | Non
 
     logger.info(f"Running Outcome Tracker on {resolved_db}...")
     check_database(resolved_db)
+    if resolved_db.exists():
+        from contextlib import closing
+        from praecursor.storage.database import connect
+        from praecursor.analysis.corporate_actions import sync_corporate_actions
+        with closing(connect(resolved_db)) as connection:
+            sync_corporate_actions(connection)
     backfilled = AccuracyTracker(db_path=resolved_db).evaluate_outcomes()
     from contextlib import closing
     from praecursor.storage.database import connect

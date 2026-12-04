@@ -48,13 +48,14 @@ def test_user_facing_components_use_honest_daily_ohlcv_names_and_keep_serialized
 
 
 def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
+    from praecursor.core.sessions import is_session
     SignalHistoryStore(path)
     PriceCache(path)
     start = date(2026, 1, 4)
     sessions = []
     cur = start
     while len(sessions) < sessions_count + include_legacy_sessions + 2:
-        if cur.weekday() in (6, 0, 1, 2, 3):
+        if is_session(cur):
             sessions.append(cur)
         cur += timedelta(days=1)
 

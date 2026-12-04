@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -8,6 +9,27 @@ from praecursor.collectors.collection_result import CollectionResult
 from praecursor.collectors.market_data_source import MarketDataSource
 from praecursor.core.price_bar import PriceBar
 from praecursor.data.symbol_mapper import SymbolMapper
+
+
+def extract_yahoo_quote_currency(payload: dict, expected_yahoo_symbol: str) -> str | None:
+    """Extract verified 3-letter quote currency from Yahoo Finance chart metadata."""
+    chart = payload.get("chart") or {}
+    if chart.get("error"):
+        return None
+    results = chart.get("result") or []
+    if not results or not isinstance(results[0], dict):
+        return None
+    meta = results[0].get("meta") or {}
+    observed_symbol = str(meta.get("symbol") or "").strip().upper()
+    exchange = str(meta.get("exchangeName") or "").strip().upper()
+    currency = str(meta.get("currency") or "").strip().upper()
+    if observed_symbol != expected_yahoo_symbol.strip().upper():
+        return None
+    if exchange != "CAI":
+        return None
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        return None
+    return currency
 
 
 class YahooFinanceSource(MarketDataSource):
@@ -47,6 +69,7 @@ class YahooFinanceSource(MarketDataSource):
         url = self._build_url(yahoo_symbol, start_date, end_date)
         payload = self._download_json(url, yahoo_symbol)
         price_bars, warnings = self._parse_price_bars(payload, symbol)
+        currency = extract_yahoo_quote_currency(payload, yahoo_symbol)
 
         return CollectionResult(
             symbol=symbol.strip().upper(),
@@ -54,6 +77,8 @@ class YahooFinanceSource(MarketDataSource):
             price_bars=price_bars,
             warnings=warnings,
             confidence=self.DEFAULT_CONFIDENCE,
+            quote_currency=currency,
+            reference_url=url if currency else None,
         )
 
     def _build_url(self, yahoo_symbol: str, start_date: date, end_date: date) -> str:

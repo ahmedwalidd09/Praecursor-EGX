@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from math import isfinite
 from statistics import median
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,7 @@ class SourcePrice:
     close: float
     high: float | None = None
     volume: int | None = None
+    currency: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,7 @@ class PriceConsensusResult:
     consensus_high: float = 0.0
     agreements: list[SourceAgreement] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    conflict_reason: str | None = None
 
     @property
     def agreement_percent(self) -> float:
@@ -163,6 +166,14 @@ class PriceConsensusEngine:
         agreeing_source_count = sum(1 for agreement in agreements if agreement.agrees)
         accepted = agreeing_source_count >= self.minimum_agreeing_sources
 
+        currencies = {p.currency for p in relevant_prices if p.currency}
+        currency_mismatch = len(currencies) > 1
+        if currency_mismatch:
+            accepted = False
+            warnings.append(
+                f"Quote currency mismatch across sources for {normalized_symbol}: {', '.join(sorted(currencies))}."
+            )
+
         logger.info(
             "Consensus Decision for %s on %s: Accepted = %s (%d/%d agreeing sources, minimum required: %d)",
             normalized_symbol,
@@ -185,6 +196,12 @@ class PriceConsensusEngine:
                 f"minimum required is {self.minimum_agreeing_sources}."
             )
 
+        conflict_reason: str | None = None
+        if not accepted:
+            conflict_reason = self._classify_conflict(
+                relevant_prices, agreements, currency_mismatch=currency_mismatch, warnings=warnings
+            )
+
         return PriceConsensusResult(
             symbol=normalized_symbol,
             trade_date=trade_date,
@@ -198,7 +215,41 @@ class PriceConsensusEngine:
             accepted=accepted,
             agreements=agreements,
             warnings=warnings,
+            conflict_reason=conflict_reason,
         )
+
+    def _classify_conflict(
+        self,
+        relevant_prices: list[SourcePrice],
+        agreements: list[SourceAgreement],
+        *,
+        currency_mismatch: bool,
+        warnings: list[str],
+    ) -> str:
+        if currency_mismatch:
+            return "currency_mismatch"
+        if len(relevant_prices) < self.minimum_agreeing_sources:
+            return "insufficient_sources"
+        if len(relevant_prices) == 2:
+            a, b = relevant_prices
+            vols_ok = a.volume is None or b.volume is None or a.volume == b.volume
+            if vols_ok:
+                def _two_dec(val: float) -> bool:
+                    return abs(val * 100 - round(val * 100)) < 1e-7
+
+                close_within_half_cent = abs(a.close - b.close) <= 0.0050000001
+                high_within_half_cent = (
+                    a.high is None
+                    or b.high is None
+                    or (abs(a.high - b.high) <= 0.0050000001 and (_two_dec(a.high) or _two_dec(b.high)))
+                )
+                if close_within_half_cent and (_two_dec(a.close) or _two_dec(b.close)) and high_within_half_cent:
+                    return "display_rounding_conflict"
+            if vols_ok and all(ag.agrees_high for ag in agreements) and any(not ag.agrees_close for ag in agreements):
+                return "close_only_divergence"
+        if any(ag.difference_percent > 10.0 for ag in agreements):
+            warnings.append("Extreme price variance (>10%) across sources; check split or provider scale.")
+        return "price_disagreement"
 
     def _filter_prices(
         self,
@@ -226,17 +277,30 @@ class PriceConsensusEngine:
                 )
                 continue
 
-            if price.close <= 0:
-                warnings.append(f"Ignored {price.source_name}: close price must be positive.")
+            if not isfinite(float(price.close)) or price.close <= 0:
+                warnings.append(f"Ignored {price.source_name}: close price must be positive and finite.")
                 continue
 
-            # Normalize high to be at least close if high is provided
             norm_high = price.high
-            if norm_high is not None and norm_high > 0 and norm_high < price.close:
-                norm_high = price.close
-                warnings.append(
-                    f"Adjusted {price.source_name} high ({price.high}) to close ({price.close})."
-                )
+            if norm_high is not None:
+                if not isfinite(float(norm_high)) or norm_high <= 0:
+                    warnings.append(f"Ignored {price.source_name}: high price must be positive and finite.")
+                    continue
+                if norm_high < price.close:
+                    norm_high = price.close
+                    warnings.append(
+                        f"Adjusted {price.source_name} high ({price.high}) to close ({price.close})."
+                    )
+
+            if price.volume is not None:
+                if not isfinite(float(price.volume)) or price.volume < 0:
+                    warnings.append(f"Ignored {price.source_name}: volume cannot be negative or non-finite.")
+                    continue
+                if price.volume == 0:
+                    warnings.append(f"{price.source_name} reported zero volume on {target_dt}.")
+
+            norm_currency = price.currency.strip().upper() if price.currency else None
+            if norm_high != price.high or norm_currency != price.currency:
                 price = SourcePrice(
                     source_name=price.source_name,
                     symbol=price.symbol,
@@ -244,6 +308,7 @@ class PriceConsensusEngine:
                     close=price.close,
                     high=norm_high,
                     volume=price.volume,
+                    currency=norm_currency,
                 )
 
             source_key = price.source_name.strip().lower()

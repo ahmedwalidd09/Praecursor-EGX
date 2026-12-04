@@ -6,6 +6,7 @@ import json
 from praecursor.analysis.outcomes import LABEL_VERSION, evaluate_path
 from praecursor.data.canonical import select_candle
 from praecursor.core.sessions import completed_session, session_horizon, CAIRO
+from praecursor.storage.schema import CORPORATE_ACTIONS_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS verified_outcomes (
@@ -16,16 +17,13 @@ CREATE TABLE IF NOT EXISTS verified_outcomes (
  swing_net_return REAL, swing_status TEXT, swing_resolved_session TEXT,
  label_version TEXT NOT NULL DEFAULT '3', cost_bps REAL NOT NULL DEFAULT 25, PRIMARY KEY(run_id,symbol)
 );
-CREATE TABLE IF NOT EXISTS corporate_actions (
- symbol TEXT NOT NULL, effective_session TEXT NOT NULL, price_factor REAL NOT NULL,
- source_url TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(symbol,effective_session)
-);
-"""
+""" + CORPORATE_ACTIONS_SCHEMA
 
 
 def resolve_history(conn, as_of_date=None):
+    from praecursor.analysis.corporate_actions import ensure_corporate_actions_schema
     conn.executescript(SCHEMA)
+    ensure_corporate_actions_schema(conn)
     cutoff = min(date.fromisoformat(as_of_date) if as_of_date else completed_session(), completed_session()).isoformat()
     source_rows = conn.execute("SELECT * FROM source_prices WHERE date(trade_date)<=? ORDER BY trade_date,source", (cutoff,)).fetchall()
     groups = defaultdict(list)

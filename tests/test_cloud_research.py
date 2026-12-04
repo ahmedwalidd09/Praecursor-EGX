@@ -302,14 +302,14 @@ def test_swing_keeps_the_configured_twenty_session_boundary(holiday, monkeypatch
     from praecursor.analysis import verified_history
     from praecursor.core import sessions
 
+    monkeypatch.setattr(sessions, "__file__", str(tmp_path / "src/praecursor/core/sessions.py"))
+    (tmp_path / "config").mkdir()
     feature = date(2026, 8, 2)
     dates = [feature]
     for _ in range(21):
         dates.append(sessions.next_session(dates[-1]))
     missing = dates[6]
     if holiday:
-        monkeypatch.setattr(sessions, "__file__", str(tmp_path / "src/praecursor/core/sessions.py"))
-        (tmp_path / "config").mkdir()
         (tmp_path / "config/market_closures.json").write_text(json.dumps([missing.isoformat()]))
     monkeypatch.setattr(verified_history, "completed_session", lambda: dates[-1])
     with sqlite3.connect(":memory:") as conn:

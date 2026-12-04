@@ -5,8 +5,9 @@ import json
 import sqlite3
 import pandas as pd
 
+from praecursor.analysis.corporate_actions import corporate_action_counts
 from praecursor.analysis.published_history import original_predictions
-from praecursor.core.sessions import completed_session
+from praecursor.core.sessions import completed_session, load_market_closure_metadata
 from praecursor.data.canonical import select_candle
 from praecursor.ml.published import eligible_features
 from praecursor.ml.rolling import block_mean_interval
@@ -72,6 +73,18 @@ def data_health(conn):
         groups[row["ticker"]].append(row)
     candles=[select_candle(group) for group in groups.values()]
     tables={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    closure_meta = load_market_closure_metadata()
+    action_counts = corporate_action_counts(conn)
+    calendar_text = (
+        f"Weekdays plus {closure_meta['count']} configured closures through {closure_meta['verified_through']}; future holidays require official notices"
+        if closure_meta["count"]
+        else "Weekdays plus configured closure overrides; official holiday feed not connected"
+    )
+    actions_text = (
+        f"Verified adjustment records supported ({action_counts['verified']} verified, "
+        f"{action_counts['unresolved']} unresolved, {action_counts['conflicting']} conflicting); "
+        "new disclosures require effective-date/factor review"
+    )
     return dict(expected_session=session,observed_symbols=len(groups),
                 canonical_symbols=sum(c is not None for c in candles),
                 conflicting_or_invalid_symbols=sum(c is None for c in candles),
@@ -79,8 +92,8 @@ def data_health(conn):
                 source_coverage={r["source"]:r["n"] for r in conn.execute("SELECT source,count(DISTINCT ticker) AS n FROM source_prices WHERE date(trade_date)=? GROUP BY source",(session,))},
                 revision_journal="Recording new observations" if "price_observations" in tables else "Not started",
                 intraday_execution="Unverified: daily scenarios only", order_book="No connected order-book feed",
-                corporate_actions="Verified adjustment records supported; new disclosures require effective-date/factor review",
-                calendar="Weekdays plus configured closure overrides; official holiday feed not connected",
+                corporate_actions=actions_text,
+                calendar=calendar_text,
                 historical_universe="Saved scan universes from collection onward; full delisted-security archive unavailable")
 
 

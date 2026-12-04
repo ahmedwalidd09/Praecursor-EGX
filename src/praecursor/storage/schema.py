@@ -97,6 +97,23 @@ CREATE INDEX IF NOT EXISTS idx_intraday_prices_lookup
 ON intraday_prices (ticker, source, trade_time);
 """
 
+CORPORATE_ACTIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS corporate_actions (
+    symbol TEXT NOT NULL,
+    effective_session TEXT NOT NULL,
+    price_factor REAL NOT NULL,
+    source_url TEXT NOT NULL,
+    verified INTEGER NOT NULL DEFAULT 0,
+    action_type TEXT NOT NULL DEFAULT 'unknown',
+    ratio_text TEXT,
+    event_id TEXT,
+    status TEXT NOT NULL DEFAULT 'unresolved',
+    notes TEXT,
+    recorded_at TEXT,
+    PRIMARY KEY(symbol, effective_session)
+);
+"""
+
 SCHEMA = "\n".join(
     [
         COMPANY_SCHEMA,
@@ -106,5 +123,6 @@ SCHEMA = "\n".join(
         OWNERSHIP_SCHEMA,
         SCORE_SCHEMA,
         INTRADAY_PRICE_SCHEMA,
+        CORPORATE_ACTIONS_SCHEMA,
     ]
 )

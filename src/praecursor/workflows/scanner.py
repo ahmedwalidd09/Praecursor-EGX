@@ -687,12 +687,35 @@ class ScannerWorkflow:
 
         if ranked_results and not prices_only:
             from contextlib import closing
-            from praecursor.analysis.data_quality import quote_currency_snapshot
+            from praecursor.analysis.data_quality import currency_evidence, quote_currency_snapshot, refresh_quote_currencies
+            from praecursor.collectors.yahoo_finance_source import YahooFinanceSource
             from praecursor.scoring.candidates import select_daily_candidates
             from praecursor.storage.database import connect
 
             selection_time = datetime.now(timezone.utc)
+            live_reference_sources = isinstance(
+                self.market_data_source, (StockAnalysisSource, YahooFinanceSource)
+            ) or any(
+                isinstance(src, (StockAnalysisSource, YahooFinanceSource))
+                for src in (self.consensus_data_sources or [])
+            )
             with closing(connect(self.price_cache.path)) as connection:
+                if live_reference_sources:
+                    missing_currency = [
+                        item.symbol
+                        for item in ranked_results
+                        if currency_evidence(connection, item.symbol, selection_time) is None
+                    ]
+                    if missing_currency:
+                        try:
+                            refresh_quote_currencies(
+                                connection,
+                                missing_currency,
+                                now=selection_time,
+                                symbol_mapper=self.symbol_mapper,
+                            )
+                        except Exception as exc:
+                            logger.warning("Quote-currency refresh skipped due to error: %s", exc)
                 currencies = {item.symbol: quote_currency_snapshot(connection, item.symbol, selection_time)
                               for item in ranked_results}
             ranked_results = select_daily_candidates(ranked_results, currencies=currencies)
@@ -881,6 +904,7 @@ class ScannerWorkflow:
                     close=bar.close,
                     high=bar.high,
                     volume=bar.volume,
+                    currency=result.quote_currency,
                 )
             )
 

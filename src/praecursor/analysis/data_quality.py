@@ -8,8 +8,9 @@ import sqlite3
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
-from praecursor.core.sessions import completed_session
-from praecursor.data.canonical import select_candle
+from praecursor.analysis.corporate_actions import corporate_action_counts
+from praecursor.core.sessions import completed_session, load_market_closure_metadata
+from praecursor.data.canonical import diagnose_candle_rows, select_candle
 from praecursor.data.symbol_mapper import SymbolMapper
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,13 +59,31 @@ def _download(url):
     return content.decode("utf-8")
 
 
-def refresh_quote_currencies(conn, symbols, now=None, download=None, symbol_mapper=None):
+def _download_json(url):
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Praecursor-EGX/0.1)"})
+    with urlopen(request, timeout=10) as response:
+        content = response.read(500_001)
+    if len(content) > 500_000:
+        raise ValueError("Reference JSON exceeds limit")
+    return json.loads(content.decode("utf-8"))
+
+
+def refresh_quote_currencies(
+    conn,
+    symbols,
+    now=None,
+    download=None,
+    symbol_mapper=None,
+    yahoo_download=None,
+):
     """Refresh only missing/stale candidate references, independently of OHLCV success."""
     from praecursor.collectors.stockanalysis_source import quote_currency
+    from praecursor.collectors.yahoo_finance_source import extract_yahoo_quote_currency
     conn.executescript(SCHEMA)
     now = now or datetime.now(timezone.utc)
     mapper = symbol_mapper or SymbolMapper.from_csv()
     results = {}
+    allow_yahoo_fallback = yahoo_download is not None or download is None
     for symbol in sorted(set(symbols)):
         if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,12}", symbol):
             raise ValueError("Invalid EGX symbol")
@@ -72,29 +91,61 @@ def refresh_quote_currencies(conn, symbols, now=None, download=None, symbol_mapp
         if currency and currency != "conflicting":
             results[symbol] = "fresh"
             continue
+        sa_status = None
+        sa_url = None
         try:
             provider_symbol = mapper.get_stockanalysis_symbol(symbol).strip().upper()
+            if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,12}", provider_symbol):
+                raise ValueError("Invalid StockAnalysis symbol mapping")
+            sa_url = f"https://stockanalysis.com/quote/egx/{provider_symbol}/"
+            try:
+                sa_currency = quote_currency((download or _download)(sa_url), provider_symbol)
+                if not sa_currency:
+                    sa_status = "unverified_reference"
+                else:
+                    conn.execute("INSERT OR IGNORE INTO instrument_observations VALUES (?,?,?,?,?)",
+                                 (symbol, "stockanalysis", now.isoformat(), sa_currency, sa_url))
+                    sa_status = "observed"
+            except HTTPError as exc:
+                sa_status = f"http_{exc.code}"
+            except Exception:
+                sa_status = "unavailable"  # Failed references never become assumed EGP.
         except KeyError:
+            sa_status = "unmapped"
+
+        if sa_status == "observed":
+            conn.execute("INSERT OR REPLACE INTO reference_checks VALUES (?,?,?,?)",
+                         (symbol, now.isoformat(), sa_status, sa_url))
+            results[symbol] = sa_status
+            continue
+
+        # Secondary verified metadata check via Yahoo Finance chart API (requires exchangeName=CAI).
+        if allow_yahoo_fallback:
+            try:
+                yahoo_symbol = mapper.get_yahoo_symbol(symbol).strip().upper()
+                if re.fullmatch(r"[A-Z][A-Z0-9.-]{0,15}", yahoo_symbol):
+                    yahoo_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}?range=5d&interval=1d"
+                    payload = (yahoo_download or _download_json)(yahoo_url)
+                    yahoo_currency = extract_yahoo_quote_currency(payload, yahoo_symbol)
+                    if yahoo_currency:
+                        conn.execute("INSERT OR IGNORE INTO instrument_observations VALUES (?,?,?,?,?)",
+                                     (symbol, "yahoo_finance", now.isoformat(), yahoo_currency, yahoo_url))
+                        conn.execute("INSERT OR REPLACE INTO reference_checks VALUES (?,?,?,?)",
+                                     (symbol, now.isoformat(), "observed_yahoo", yahoo_url))
+                        results[symbol] = "observed_yahoo"
+                        continue
+            except HTTPError:
+                pass
+            except Exception:
+                pass
+
+        if sa_status == "unmapped":
             results[symbol] = "unmapped"
             continue
-        if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,12}", provider_symbol):
-            raise ValueError("Invalid StockAnalysis symbol mapping")
-        url = f"https://stockanalysis.com/quote/egx/{provider_symbol}/"
-        try:
-            currency = quote_currency((download or _download)(url), provider_symbol)
-            if not currency:
-                status = "unverified_reference"
-            else:
-                conn.execute("INSERT OR IGNORE INTO instrument_observations VALUES (?,?,?,?,?)",
-                             (symbol, "stockanalysis", now.isoformat(), currency, url))
-                status = "observed"
-        except HTTPError as exc:
-            status = f"http_{exc.code}"
-        except Exception:
-            status = "unavailable"  # Failed references never become assumed EGP.
+
         conn.execute("INSERT OR REPLACE INTO reference_checks VALUES (?,?,?,?)",
-                     (symbol, now.isoformat(), status, url))
-        results[symbol] = status
+                     (symbol, now.isoformat(), sa_status, sa_url))
+        results[symbol] = sa_status
     conn.commit()
     return results
 
@@ -120,25 +171,15 @@ def audit_data(conn, now=None, symbols=None):
         provider_dates[ticker][source] = last
     records = []
     for symbol, enabled in sorted(configured.items()):
-        candle = select_candle(groups[symbol]) if groups[symbol] else None
+        diag = diagnose_candle_rows(groups[symbol])
+        candle = diag["candle"]
         sources = provider_dates[symbol]
-        valid = {item.source: item for row in groups[symbol] if (item := select_candle([row]))}
-        display = valid.get("stockanalysis")
-        primary = valid.get("tradingview")
-        # Audit-only comparison to the published two-decimal history display.
-        # Keep canonical selection and its verification gates unchanged.
-        prices = ("open", "high", "low", "close")
-        display_compatible = bool(display and primary and display.volume == primary.volume
-            and all(abs(getattr(display, field) * 100 - round(getattr(display, field) * 100)) < 1e-7
-                    and abs(getattr(display, field) - getattr(primary, field)) <= .0050000001
-                    for field in prices))
-        evidence = ("complete" if candle else "display_compatible_conflict" if display_compatible and len(valid) == 2
-                    else "source_conflict" if len(valid) > 1 else
-                    "invalid_or_no_trades" if groups[symbol] else "no_current_observation")
+        evidence = diag["evidence"]
         records.append(dict(symbol=symbol, enabled=enabled, last_price_session=max(sources.values(), default=None),
             price_status="current" if candle else "conflicting_or_invalid" if groups[symbol] else "stale_or_missing",
             price_evidence=evidence, canonical_source=candle.source if candle else None, source_sessions=sources,
             agreeing_sources=candle.agreeing_sources if candle else 0,
+            close_diff_pct=diag["close_diff_pct"], max_diff_pct=diag["max_diff_pct"],
             reference_check=reference_checks.get(symbol),
             quote_currency=currency_evidence(conn, symbol, now)))
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -157,6 +198,18 @@ def audit_data(conn, now=None, symbols=None):
                     known_at=row["known_at"], title=row["title"], title_ar=row["title_ar"],
                     status="Effective date/factor not automatically verified"))
     fresh = sum(r["price_status"] == "current" for r in records)
+    closure_meta = load_market_closure_metadata()
+    action_counts = corporate_action_counts(conn)
+    calendar_status = (
+        f"Configured closures ({closure_meta['count']} verified dates through {closure_meta['verified_through']}) "
+        "plus weekday schedule; future unannounced holidays still require official notices."
+        if closure_meta["count"]
+        else "Configured closures plus weekday schedule; incomplete official coverage. A market-wide gap is not inferred to be a holiday."
+    )
+    action_status = (
+        f"Corporate actions: {action_counts['verified']} verified, {action_counts['unresolved']} unresolved, "
+        f"{action_counts['conflicting']} conflicting; unverified notices are flagged and price factors are never guessed."
+    )
     report = dict(checked_at=now.isoformat(), expected_session=session, configured_symbols=len(records),
         current_symbols=fresh, coverage_pct=100*fresh/len(records) if records else 0,
         enabled_symbols=sum(configured.values()),
@@ -164,10 +217,14 @@ def audit_data(conn, now=None, symbols=None):
         stale_or_missing=[r["symbol"] for r in records if r["price_status"] == "stale_or_missing"],
         conflicting_or_invalid=[r["symbol"] for r in records if r["price_status"] == "conflicting_or_invalid"],
         unknown_or_conflicting_currency=[r["symbol"] for r in records if r["quote_currency"] in (None,"conflicting")],
+        unknown_or_conflicting_currency_enabled=[
+            r["symbol"] for r in records if r["enabled"] and r["quote_currency"] in (None, "conflicting")
+        ],
         single_source_symbols=[r["symbol"] for r in records if r["agreeing_sources"] == 1],
+        corporate_actions=action_counts,
         market_wide_data_gap=fresh < max(1, len(records)*.5), review_queue=reviews, symbols=records,
-        calendar_status="Configured closures plus weekday schedule; incomplete official coverage. A market-wide gap is not inferred to be a holiday.",
-        action_status="Unverified notices are flagged; price adjustment factors are never guessed.")
+        calendar_status=calendar_status,
+        action_status=action_status)
     conn.execute("INSERT OR IGNORE INTO quality_audits VALUES (?,?,?)", (now.isoformat(),session,json.dumps(report)))
     conn.commit()
     return report

@@ -1,0 +1,17 @@
+# Keep workspace text search fast and focused on source, tests, docs, and workflows
+.venv/
+.venv-desktop/
+venv/
+dist/
+build/
+outputs/
+database/
+logs/
+models/
+models_backup/
+reports/
+data/accuracy_archive.csv
+data/scan_status.json
+data/*.db
+data/research_samples*
+data/research_checkpoints/

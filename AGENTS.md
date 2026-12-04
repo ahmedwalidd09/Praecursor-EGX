@@ -28,3 +28,17 @@
 - Never stage or commit `.env`, `config/telegram.json`, `*.lic`, `database/*.db`, or personal Telegram chat IDs.
 - Preserve unrelated dirty files (such as `data/scan_status.json`) unless explicitly asked to modify them.
 - Update `docs/desktop_progress.md` and `docs/desktop_app.md` when shipping desktop changes.
+
+## Fast-Path Execution Protocol
+- **Turn-1 Orientation**: Read the Obsidian hub (`Phase 6 Roadmap.md`, `Release Ledger & Open Gates.md`) and `codegraph` skill (`SKILL.md` / `praecursor_egx_graph.md`) in parallel before searching the codebase.
+- **Parallel Batching**: Batch independent file reads, Obsidian lookups, and read-only shell commands into a single turn.
+- **Fast Verification Ladder**:
+  - Inner loop: targeted pytest files (`python -m pytest tests/test_<area>.py -q`, ~2.4s collect) or targeted desktop tests (`.\.venv-desktop\Scripts\python.exe -m pytest tests/desktop/<file>.py -q`).
+  - Desktop sign-off: `.\.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` (~16s).
+  - Engine sign-off: `python -m pytest tests --ignore=tests/desktop -q` (~3 min; reserve for pre-ship verification of engine/reporting/scoring/ML changes, never inner loops).
+- **Git & CI Fast Paths**: Repo `.git/config` sets `http.sslBackend=openssl`, `core.fsmonitor=true`, `core.untrackedCache=true`, and `fetch.prune=true`; when `gh` is unauthenticated, query GitHub Actions via `Invoke-RestMethod` on `https://api.github.com/repos/ahmedwalidd09/Praecursor-EGX/actions/...` with `-Headers @{"User-Agent"="praecursor-ci-check"}`. Never use shell `sleep` loops for polling.
+- **Phase 6 Hot File Map (Steps 2–5)**:
+  - Step 2 (Snapshot `<2s` sync): `.github/workflows/daily_scan.yml`, `.github/workflows/model_learning.yml`, `src/praecursor/reporting/workspace_snapshot.py`, `src/praecursor/desktop/services/workspace.py`, `tests/test_workspace_snapshot.py`.
+  - Step 3 (Cron drift): `.github/workflows/daily_scan.yml`, `.github/workflows/model_learning.yml`, `.github/workflows/automation_watchdog.yml`, `tools/automation_watchdog.py`.
+  - Step 4 (Cleanup): `src/praecursor/ml/kronos_forecaster.py`, `tools/predict_kronos.py`, `src/praecursor/cli/dashboard.py`, `tools/`, `src/praecursor/desktop/main_window.py`.
+  - Step 5 (Data quality): `src/praecursor/storage/schema.py`, `src/praecursor/consensus/price_consensus.py`, `config/`.

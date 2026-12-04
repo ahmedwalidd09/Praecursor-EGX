@@ -1,18 +1,23 @@
 # Praecursor Native Desktop Implementation Ledger
 
-Status: **Shipped on `main` (v0.5.0 + Phase 6 Step 2 Pre-Projected Snapshot Sync Verified in CI)**
+Status: **Shipped on `main` (v0.5.0 + Phase 6 Steps 2–4 Verified in CI)**
 Target Version: `0.5.0`
-Shipped Commits: `ca59667` (`v0.5.0` desktop release acceptance fixes & CI packaging), `2b77733` (workspace rules, `.gitignore` hardening, `codegraph` refresh, scratch cleanup), `eef39f5` (Phase 6 Step 2 pre-projected `workspace-snapshot.json.gz` builder, workflow publishing, and SHA-256-verified snapshot-first sync)
+Shipped Commits: `ca59667` (`v0.5.0` desktop release acceptance fixes & CI packaging), `2b77733` (workspace rules, `.gitignore` hardening, `codegraph` refresh, scratch cleanup), `eef39f5` (Phase 6 Step 2 pre-projected `workspace-snapshot.json.gz` builder, workflow publishing, and SHA-256-verified snapshot-first sync), `12e1d5e` (Phase 6 Step 3 cron drift pinger, preflight dedup, tightened watchdog), `a81e2b6` (Phase 6 Step 4 dead Kronos/tools/dashboard cleanup + codegraph refresh), `5223e99` (compact `980x660` scrollbar overlap fix + tagged Windows release zip CI packaging)
 
 ## Delivered Artifacts
-- **Remote Windows CI Build & Artifact (Latest — Phase 6 Step 2)**:
+- **Remote Windows CI Build & Artifact (Latest — Phase 6 Step 4 `5223e99`)**:
+  - **Workflow Run**: `Desktop Verification CI` run [`47353042653`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042653) (job [`145110218612`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042653/job/145110218612), `head_sha`: `5223e992e7c4ff5d65f9c0cabe4e66ee4975ebfd`, `conclusion`: `success`)
+  - **Uploaded Artifacts**:
+    - Portable bundle: `praecursor-windows-desktop-5223e992e7c4ff5d65f9c0cabe4e66ee4975ebfd` (Artifact ID `15851041892`, `66,343,714` bytes compressed, [Download / Inspect in Run Artifacts](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042653/artifacts/15851041892))
+    - Release zip + checksums (`Praecursor-v0.5.0-win64.zip` + `SHA256SUMS.txt`): `praecursor-windows-release-zip-5223e992e7c4ff5d65f9c0cabe4e66ee4975ebfd` (Artifact ID `15852000168`, `66,326,427` bytes compressed, [Download / Inspect in Run Artifacts](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042653/artifacts/15852000168))
+- **Remote Windows CI Build & Artifact (Phase 6 Step 2 `eef39f5`)**:
   - **Workflow Run**: `Desktop Verification CI` run [`47343826369`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47343826369) (job [`145078212515`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47343826369/job/145078212515), `head_sha`: `eef39f50d49bbfa4c29a1c5959d3bc14a7fbe102`, `conclusion`: `success`)
   - **Uploaded Artifact**: `praecursor-windows-desktop-eef39f50d49bbfa4c29a1c5959d3bc14a7fbe102` (Artifact ID `15847376283`, `67,108,623` bytes compressed, [Download / Inspect in Run Artifacts](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47343826369/artifacts/15847376283))
 - **Remote Windows CI Build & Artifact (`v0.5.0` Baseline)**:
   - **Workflow Run**: `Desktop Verification CI` run [`47340184831`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831) (job [`145065710155`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831/job/145065710155), `head_sha`: `2b77733c5582097551262b3d7c77ee55df39c8e5`, `conclusion`: `success`)
   - **Uploaded Artifact**: `praecursor-windows-desktop-2b77733c5582097551262b3d7c77ee55df39c8e5` (Artifact ID `15843022985`, `67,104,845` bytes compressed, [Download / Inspect in Run Artifacts](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831/artifacts/15843022985))
-- **Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`147.39 MB`, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/DBs)
-- **Executable SHA-256**: `3f6839ab5d8b7543f0d488512972091adcc6f4dd8b8813103a64a921dc1e6ced` (`dist/Praecursor/SHA256SUMS.txt`, `dist/Praecursor/BUILD_INFO.json`)
+- **Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`13.17 MB` exe / `147.40 MB` total bundle, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/DBs)
+- **Executable SHA-256**: `b22eb0240076c7704b71fd13e38fecb10b208379c12b0ddedc386b86adc3c89b` (`dist/Praecursor/SHA256SUMS.txt`, `dist/Praecursor/BUILD_INFO.json`)
 - **Desktop & Start Menu Shortcuts**:
   - `C:\Users\moody\OneDrive\Desktop\Praecursor EGX.lnk -> C:\Users\moody\Documents\Codex\Praecursor-EGX\dist\Praecursor\Praecursor.exe` (working dir `%LOCALAPPDATA%\Praecursor`)
   - `C:\Users\moody\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Praecursor\Praecursor.lnk -> C:\Users\moody\Documents\Codex\Praecursor-EGX\dist\Praecursor\Praecursor.exe`
@@ -40,13 +45,15 @@ Shipped Commits: `ca59667` (`v0.5.0` desktop release acceptance fixes & CI packa
 4. **Tests, Packaging & CI**:
    - Added `tests/desktop/test_engine_projection_contract.py` exercising real `engine_projection()` -> `validate()` -> `WorkspaceDataService` -> `MainWindow` / pages.
    - Hardened `tools/build_desktop.ps1` (staged build, forbidden-file check, `BUILD_INFO.json`, `SHA256SUMS.txt`, previous-bundle preservation).
-   - Extended `.github/workflows/desktop_checks.yml` to build the portable Windows bundle from `.[desktop]`, smoke-launch `Praecursor.exe` with bounded `WM_CLOSE`, and upload the approved artifact.
+   - Extended `.github/workflows/desktop_checks.yml` to build the portable Windows bundle from `.[desktop]`, smoke-launch `Praecursor.exe` with bounded `WM_CLOSE`, upload the approved artifact, package `Praecursor-vX.Y.Z-win64.zip` + `SHA256SUMS.txt`, and auto-publish tagged (`v*.*.*`) GitHub Releases.
+5. **Compact `980x660` Scrollbar & Cleanup (`a81e2b6`, `5223e99`)**:
+   - Eliminated horizontal `QScrollArea` overflow (`overflow=0` verified on `overview`, `candidates`, `research`, and `settings` at `980x660`) via `QSizePolicy.Policy.Ignored` on wrapping labels (`state_panel.py`, `overview.py`, `research.py`, `settings.py`, `candidate_detail.py`) and slim 10px monochrome scrollbars (`theme.py`), with compact assertions in `tests/desktop/test_ui_smoke_and_perf.py`.
 
 ## Verification Results (Post-Final-Edit)
-- **Remote Windows CI (`windows-latest`, Phase 6 Step 2 `eef39f5`)**: Run [`47343826369`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47343826369) passed `Run native desktop tests`, `Build portable Windows package`, `Inspect bundle and smoke-launch packaged executable with bounded close` (`WM_CLOSE` exit `0`), and `Upload portable Windows desktop artifact` (`15847376283`).
-- **Desktop Suite (`eef39f5`)**: `.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` -> **19 passed in 17.15s** (includes `test_desktop_workspace_service_snapshot_first_and_fallbacks`).
-- **Engine Regression Suite (`eef39f5`)**: `python -m pytest tests --ignore=tests/desktop -q` -> **258 passed, 10 skipped in 144.23s** (includes `tests/test_workspace_snapshot.py` 22/22 covering snapshot-first load, SHA-256 mismatch fallback, missing/stale asset fallback, and corrupt payload rejection).
-- **Prior Baseline (`v0.5.0` `2b77733`)**: Run [`47340184831`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831) (`18 passed` desktop, `244 passed, 10 skipped` engine).
+- **Remote Windows CI (`windows-latest`, Phase 6 Step 4 `5223e99`)**: Run [`47353042653`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042653) passed `Run native desktop tests`, `Build portable Windows package`, `Inspect bundle and smoke-launch packaged executable with bounded close` (`WM_CLOSE` exit `0`), `Package Windows release zip and checksums`, and uploaded both `praecursor-windows-desktop-5223e992e7c4ff5d65f9c0cabe4e66ee4975ebfd` (`15851041892`) and `praecursor-windows-release-zip-5223e992e7c4ff5d65f9c0cabe4e66ee4975ebfd` (`15852000168`). `Praecursor Checks` run [`47353042523`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47353042523) also succeeded.
+- **Desktop Suite (`5223e99`)**: `.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v` -> **19 passed in 21.07s** (includes `980x660` compact `QScrollArea` non-overlap assertions).
+- **Engine Regression Suite (`a81e2b6` / `5223e99`)**: `python -m pytest tests --ignore=tests/desktop -q` -> **261 passed, 10 skipped in 211.35s**.
+- **Prior Runs**: Step 2 (`eef39f5`) CI Run [`47343826369`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47343826369) (`19 passed` desktop, `258 passed, 10 skipped` engine); `v0.5.0` baseline (`2b77733`) Run [`47340184831`](https://github.com/ahmedwalidd09/Praecursor-EGX/actions/runs/47340184831) (`18 passed` desktop, `244 passed, 10 skipped` engine).
 - **External Packaged Verification** (`%TEMP%\Praecursor Rélease Build\Praecursor.exe`, read-only ACL, CWD=`C:\Windows\System32`, `PRAECURSOR_DISABLE_LOCAL_DB=1`, isolated `PRAECURSOR_DATA_DIR`):
   - Unapproved gate: `Praecursor — Device Authorization` shown in `3108.3 ms`, clean `WM_CLOSE` exit `0` (`184.6 ms`).
   - Approved live Run 65 sync: cold launch `2186.1 ms`, cloud snapshot arrival `29.52 s` (`run_id=65`, `feature_session=2026-12-02`, `price_session=2026-12-03`, `target_session=2026-12-03`, `verified_through=2026-12-03`, `ranked=['EFID','ARAB','AJWA','ICID','FAIT']`, `history=118`), second-launch focus handoff exit `0`, 60s idle CPU `0.013%`, working set `191.6 MB`, clean `WM_CLOSE` `266.6 ms`.

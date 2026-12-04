@@ -25,13 +25,18 @@ GitHub Actions runs the scanner without the laptop being on. The existing encryp
 | Autonomous Scanner | Saturday–Wednesday, 18:30 | Collect prices, scan, save five eligible candidates with reasons, generate charts/dashboard, send the next-session Telegram briefing. Saturday prepares Sunday. |
 | Official Disclosures | Sunday–Thursday, hourly at minute 12 from 06:00–17:00 | Archive partial official homepage disclosures and feed health. |
 | Weekly Review | Thursday 20:15; Friday 08:15 recovery | Freeze the week's original top-five results, publish JSON/Markdown reports and send an owner Telegram review. Successful deliveries are recorded to suppress routine duplicates. |
-| Automation Watchdog | Daily 21:45, 22:45, 23:45 | Check scheduled runs; dispatch one missing/failed workflow per check, at most one recovery per workflow/day. Active cloud jobs defer recovery to avoid replacing pending database writes. |
+| Automation Watchdog | Daily 19:45, 20:45, 21:45, 22:45, 23:45 | Check scheduled runs (`model_learning.yml` before `daily_scan.yml`); dispatch one missing/failed workflow per check after the 15-minute post-due grace window, at most one recovery per workflow/day. Active cloud jobs defer recovery to avoid replacing pending database writes. |
 | Checks | Relevant pushes and pull requests | Run the offline regression suite. |
 | Automation Alerts | Failed scanner, learning, disclosure, weekly, watchdog or check run | Send the configured owner a Telegram alert linking to the failed run. |
 
 Cairo winter times are 19:15 for learning and 20:30 for the briefing; summer times
-are one hour later. GitHub schedules can be delayed. Both scheduled workflows also
-support **Run workflow** from the Actions page.
+are one hour later. GitHub `schedule` triggers can be delayed 14–25+ hours under
+platform load, so `infra/cloudflare_scheduler/` provides a deterministic external
+`workflow_dispatch` pinger (`scheduled=true`) targeting the exact UTC slots while
+keeping GitHub's native crons as fallbacks. Both `daily_scan.yml` and
+`model_learning.yml` run a lightweight `preflight` check (`tools/automation_watchdog.py --check-cycle`)
+so delayed fallback `schedule` runs skip cleanly when the current cycle already
+succeeded, and both workflows also support manual **Run workflow** from Actions.
 
 All work above executes on GitHub-hosted Ubuntu runners. The laptop, desktop
 shortcut and local Python server can be off. A platform-wide GitHub outage can

@@ -1,0 +1,16 @@
+name = "praecursor-egx-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+GITHUB_OWNER = "ahmedwalidd09"
+GITHUB_REPO = "Praecursor-EGX"
+GITHUB_REF = "main"
+
+[triggers]
+# Cloudflare Cron Triggers use 3-letter weekday abbreviations (1=SUN..7=SAT).
+crons = [
+  "15 17 * * SUN-THU",
+  "30 18 * * SAT,SUN,MON,TUE,WED",
+  "45 19,21 * * *",
+]

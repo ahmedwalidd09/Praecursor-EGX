@@ -1,10 +1,17 @@
 name: Praecursor Automation Watchdog
+run-name: ${{ inputs.scheduled && 'Scheduled dispatch - watchdog' || 'Automation watchdog' }}
 
 on:
   schedule:
+    # Earlier evening fallback checks (19:45, 20:45 UTC) + late evening/overnight checks.
+    - cron: '45 19-20 * * *'
     - cron: '45 21-23 * * *'
   workflow_dispatch:
     inputs:
+      scheduled:
+        description: External deterministic scheduled dispatch marker
+        type: boolean
+        default: false
       dry_run:
         description: Check schedules without dispatching recovery runs
         type: boolean

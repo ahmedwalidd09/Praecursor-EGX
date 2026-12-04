@@ -1,12 +1,17 @@
 name: Praecursor-EGX Outcome Learning
-run-name: ${{ inputs.recovery && 'Watchdog recovery - learning' || 'Outcome learning' }}
+run-name: ${{ inputs.recovery && 'Watchdog recovery - learning' || (inputs.scheduled && 'Scheduled dispatch - learning' || 'Outcome learning') }}
 
 on:
   schedule:
+    # Fallback schedule; primary deterministic trigger via external workflow_dispatch pinger.
     # After each Sunday–Thursday close, before the 18:30 UTC briefing.
     - cron: '15 17 * * 0-4'
   workflow_dispatch:
     inputs:
+      scheduled:
+        description: External deterministic scheduled dispatch marker
+        type: boolean
+        default: false
       recovery:
         description: Internal watchdog recovery marker
         type: boolean
@@ -18,10 +23,33 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
+  preflight:
+    name: Check Cycle Idempotency
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check If Current Cycle Already Completed
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] || { [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.scheduled }}" = "true" ] && [ "${{ inputs.recovery }}" != "true" ]; }; then
+            python3 tools/automation_watchdog.py --check-cycle model_learning.yml
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo '{"skip": false, "reason": "manual_or_recovery_bypass"}'
+          fi
+
   outcomes:
     name: Validate Published Predictions
+    needs: preflight
+    if: needs.preflight.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:

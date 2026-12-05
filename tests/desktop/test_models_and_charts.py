@@ -115,3 +115,87 @@ def test_chart_gap_detection_cutoff_shadow_and_png(qt_app, isolated_env, sample_
     png_path = tmp_path / "comi.png"
     chart.export_png_to_path(png_path)
     assert png_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_chart_tactical_dark_and_paper_light_themes_plus_wireframe_metrics(qt_app, sample_snapshot, tmp_path):
+    from PySide6.QtGui import QImage
+
+    from praecursor.desktop.widgets.fui_wireframe import HarmonicWaveWidget, Wireframe3DWidget
+
+    bars = [list(b[:6]) + [2] for b in sample_snapshot["charts"]["COMI"]]
+    comi = sample_snapshot["signals"][0]
+
+    chart = PriceChartWidget(default_bars=60, reduced_motion=True)
+    chart.resize(620, 420)
+    chart.set_chart_context(
+        symbol="COMI",
+        bars=bars,
+        latest_close=comi["latest_close"],
+        target=comi["next_day_target"],
+        stop_loss=comi["next_day_stop_loss"],
+        currency="EGP",
+        policy="rank-top5-v2",
+        source_mode="Cloud snapshot",
+    )
+    chart.show()
+    qt_app.processEvents()
+    try:
+        assert chart.chart_theme() == "tactical_dark"
+        assert chart.sources_badge.isVisible() is True
+        assert "2 AGREEING SOURCES" in chart.sources_badge._text
+
+        # Reduced motion snaps crosshair without running QVariantAnimation
+        QTest.keyClick(chart.canvas, Qt.Key.Key_Home)
+        assert chart.canvas.is_animating() is False
+
+        # Verify Tactical Obsidian (#050505) canvas background and strict grayscale
+        dark_img: QImage = chart.canvas.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        corner_dark = dark_img.pixelColor(4, 4)
+        assert corner_dark.name().lower() == "#050505"
+        for y in range(0, dark_img.height(), max(1, dark_img.height() // 20)):
+            for x in range(0, dark_img.width(), max(1, dark_img.width() // 20)):
+                c = dark_img.pixelColor(x, y)
+                assert c.red() == c.green() == c.blue()
+
+        dark_png = tmp_path / "comi_dark.png"
+        chart.export_png_to_path(dark_png)
+        assert dark_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # Switch live to Paper Light (#E5E5E5)
+        chart.set_chart_theme("paper_light")
+        qt_app.processEvents()
+        assert chart.chart_theme() == "paper_light"
+        light_img: QImage = chart.canvas.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        corner_light = light_img.pixelColor(4, 4)
+        assert corner_light.name().lower() == "#e5e5e5"
+
+        light_png = tmp_path / "comi_light.png"
+        chart.export_png_to_path(light_png)
+        assert light_png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    finally:
+        chart.close()
+        chart.deleteLater()
+
+    wire = Wireframe3DWidget("terrain_mesh", reduced_motion=True)
+    wire.resize(220, 140)
+    wire.set_terrain_profile([0.9, 0.7, 0.5, 0.8], volatility=0.4)
+    assert wire.terrain_profile() == (0.9, 0.7, 0.5, 0.8)
+    wire.show()
+    wave = HarmonicWaveWidget(strands=9, reduced_motion=True)
+    wave.resize(280, 64)
+    wave.set_metrics(breadth_ratio=0.72, eligible_ratio=0.65)
+    wave.show()
+    qt_app.processEvents()
+    try:
+        for w in (wire, wave):
+            img: QImage = w.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+            for y in range(0, img.height(), max(1, img.height() // 16)):
+                for x in range(0, img.width(), max(1, img.width() // 16)):
+                    c = img.pixelColor(x, y)
+                    assert c.red() == c.green() == c.blue()
+    finally:
+        wire.close()
+        wave.close()
+        wire.deleteLater()
+        wave.deleteLater()
+        qt_app.processEvents()

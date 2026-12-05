@@ -1,4 +1,4 @@
-"""Prediction history workspace: frozen signals vs actual market outcomes + safe exports."""
+"""Prediction history workspace: tactical FUI outcome telemetry, ledger, and decision-cutoff chart."""
 
 from __future__ import annotations
 
@@ -6,16 +6,17 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -34,8 +35,13 @@ from praecursor.desktop.models.history import (
     trade_category_label,
 )
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
-from praecursor.desktop.services.settings import exports_dir
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.services.settings import DesktopSettings, exports_dir
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.fui_primitives import (
+    ChamferedFrame,
+    LBracketSelectionDelegate,
+    SegmentedBar,
+)
 from praecursor.desktop.widgets.price_chart import PriceChartWidget
 
 
@@ -45,56 +51,113 @@ class HistoryPage(QWidget):
     openCandidateRequested = Signal(str)
     statusMessage = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        settings: DesktopSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self._snapshot: dict[str, Any] | None = None
+        chart_theme = settings.chart_theme if settings else "tactical_dark"
+        reduced_motion = settings.reduced_motion if settings else False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        root.setSpacing(8)
 
-        # Summary Scorecard Strip
-        self.summary_card = QFrame()
-        self.summary_card.setProperty("card", True)
-        sum_layout = QHBoxLayout(self.summary_card)
-        sum_layout.setContentsMargins(14, 10, 14, 10)
-        sum_layout.setSpacing(16)
+        # Summary Telemetry Header Strip
+        self.summary_card = ChamferedFrame(
+            "03_HISTORY // OUTCOME TELEMETRY", hazard_stripes=True, chamfer=10, header_height=24
+        )
+        sum_outer = QVBoxLayout(self.summary_card)
+        sum_outer.setContentsMargins(0, 0, 0, 0)
+        sum_outer.setSpacing(6)
+
+        sum_top = QHBoxLayout()
+        sum_top.setSpacing(10)
         self.summary_label = QLabel("Frozen history awaiting snapshot...")
         self.summary_label.setProperty("role", "secondary")
+        self.summary_label.setWordWrap(True)
+        self.summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        sum_layout.addWidget(self.summary_label, 1)
+        sum_top.addWidget(self.summary_label, 1)
 
+        btn_style = "min-height: 26px; padding: 2px 10px; font-size: 11px;"
         self.csv_btn = QPushButton("Export CSV")
+        self.csv_btn.setStyleSheet(btn_style)
         self.csv_btn.setIcon(nav_icon("export", COLORS["text_secondary"]))
         self.csv_btn.setIconSize(nav_icon_size())
         self.csv_btn.clicked.connect(self._export_csv)
-        sum_layout.addWidget(self.csv_btn)
+        sum_top.addWidget(self.csv_btn)
 
         self.json_btn = QPushButton("Export JSON")
+        self.json_btn.setStyleSheet(btn_style)
         self.json_btn.clicked.connect(self._export_json)
-        sum_layout.addWidget(self.json_btn)
+        sum_top.addWidget(self.json_btn)
+        sum_outer.addLayout(sum_top)
+
+        # Segmented Target-Touch Summary Strip (strictly separate from outcome_category)
+        strip_row = QHBoxLayout()
+        strip_row.setSpacing(8)
+        strip_cap = QLabel("TARGET TOUCH")
+        strip_cap.setFont(mono_font(10, weight=QFont.Weight.Bold))
+        strip_cap.setStyleSheet(f"color: {COLORS['text_muted']}; background: transparent;")
+        strip_row.addWidget(strip_cap)
+
+        self.outcome_bar = SegmentedBar(
+            segments=20,
+            value=0.0,
+            minimum=0.0,
+            maximum=100.0,
+            reduced_motion=reduced_motion,
+            show_frame=False,
+            parent=self.summary_card,
+        )
+        self.outcome_bar.setMinimumWidth(80)
+        self.outcome_bar.setFixedHeight(10)
+        strip_row.addWidget(self.outcome_bar, 1)
+
+        self._outcome_pills: dict[str, QLabel] = {}
+        for key, label in (
+            ("hit", "TOUCHED"),
+            ("miss", "NOT TOUCHED"),
+            ("pending", "PENDING"),
+            ("unverified", "UNRESOLVED"),
+        ):
+            pill = QLabel(f"{label} 0")
+            pill.setFont(mono_font(10, weight=QFont.Weight.Bold))
+            pill.setStyleSheet(
+                f"color: {COLORS['text_secondary']}; background-color: {COLORS['surface_raised']}; "
+                f"border: 1px solid {COLORS['divider']}; padding: 2px 6px;"
+            )
+            strip_row.addWidget(pill)
+            self._outcome_pills[key] = pill
+        sum_outer.addLayout(strip_row)
         root.addWidget(self.summary_card)
 
         # Filters Row
         bar = QHBoxLayout()
-        bar.setSpacing(8)
+        bar.setSpacing(6)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Filter history by symbol or session... (Ctrl+F)")
         self.search_input.setAccessibleName("Filter prediction history")
+        self.search_input.setStyleSheet("min-height: 28px; padding: 2px 8px;")
         self.search_input.textChanged.connect(self._on_search_changed)
         bar.addWidget(self.search_input, 1)
 
         self._status_group = QButtonGroup(self)
         self._status_btns: dict[str, QPushButton] = {}
         for key, label in (
-            ("all", "All"),
-            ("hit", "Hits"),
-            ("miss", "Misses"),
-            ("pending", "Pending"),
-            ("unverified", "Unverified"),
+            ("all", "ALL"),
+            ("hit", "TOUCHED"),
+            ("miss", "NOT TOUCHED"),
+            ("pending", "PENDING"),
+            ("unverified", "UNRESOLVED"),
         ):
             btn = QPushButton(label)
             btn.setCheckable(True)
+            btn.setStyleSheet(btn_style)
             btn.clicked.connect(lambda _=False, k=key: self._set_status(k))
             self._status_group.addButton(btn)
             self._status_btns[key] = btn
@@ -102,15 +165,15 @@ class HistoryPage(QWidget):
         self._status_btns["all"].setChecked(True)
         root.addLayout(bar)
 
+        # Horizontal Splitter: Left PREDICTION_LEDGER | Right Decision-Cutoff Chart & Outcome Inspector
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         root.addWidget(splitter, 1)
 
-        table_card = QFrame()
-        table_card.setProperty("card", True)
-        table_card.setMinimumWidth(440)
+        table_card = ChamferedFrame("PREDICTION_LEDGER", hazard_stripes=True, chamfer=10, header_height=24)
+        table_card.setMinimumWidth(310)
         table_layout = QVBoxLayout(table_card)
-        table_layout.setContentsMargins(8, 8, 8, 8)
+        table_layout.setContentsMargins(0, 0, 0, 0)
         self._model = HistoryTableModel(self)
         self._proxy = HistoryFilterProxyModel(self)
         self._proxy.setSourceModel(self._model)
@@ -125,41 +188,68 @@ class HistoryPage(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setAccessibleName("Prediction history outcomes table")
+        self.table.setItemDelegate(LBracketSelectionDelegate(score_column=None, parent=self.table))
         self.table.selectionModel().currentRowChanged.connect(self._on_row_selected)
         table_layout.addWidget(self.table, 1)
         splitter.addWidget(table_card)
 
         right = QWidget()
+        right.setMinimumWidth(310)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
-        self.chart = PriceChartWidget(default_bars=60, parent=self)
+
+        self.chart_frame = ChamferedFrame(
+            "DECISION_CUTOFF_CHART", hazard_stripes=True, chamfer=10, header_height=24
+        )
+        chart_l = QVBoxLayout(self.chart_frame)
+        chart_l.setContentsMargins(0, 0, 0, 0)
+        chart_l.setSpacing(0)
+        self.chart = PriceChartWidget(
+            default_bars=60,
+            chart_theme=chart_theme,
+            reduced_motion=reduced_motion,
+            embedded=True,
+            parent=self,
+        )
         self.chart.later_bars_toggle.setChecked(False)
         self.chart.statusMessage.connect(self.statusMessage.emit)
-        right_layout.addWidget(self.chart, 1)
+        chart_l.addWidget(self.chart, 1)
+        right_layout.addWidget(self.chart_frame, 1)
 
-        detail_card = QFrame()
-        detail_card.setProperty("card", True)
+        detail_card = ChamferedFrame("OUTCOME_INSPECTOR", header_strip=True, chamfer=8, header_height=22)
         d_layout = QHBoxLayout(detail_card)
-        d_layout.setContentsMargins(14, 10, 14, 10)
+        d_layout.setContentsMargins(0, 0, 0, 0)
+        d_layout.setSpacing(8)
         self.detail_label = QLabel("Select a historical prediction row to inspect signal levels and outcomes.")
         self.detail_label.setProperty("role", "secondary")
         self.detail_label.setWordWrap(True)
+        self.detail_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         d_layout.addWidget(self.detail_label, 1)
         self.open_live_btn = QPushButton("Open Live Candidate")
+        self.open_live_btn.setStyleSheet(btn_style)
         self.open_live_btn.setEnabled(False)
         self.open_live_btn.clicked.connect(self._jump_live)
         d_layout.addWidget(self.open_live_btn)
         right_layout.addWidget(detail_card)
 
         splitter.addWidget(right)
-        splitter.setSizes([680, 520])
+        splitter.setSizes([580, 480])
         self._selected_symbol = ""
         self._selected_identity: tuple[Any, str, str, str] | None = None
 
         self._proxy.modelReset.connect(self._reselect_or_handle_missing)
         self._proxy.layoutChanged.connect(self._reselect_or_handle_missing)
+        if settings is not None:
+            self.apply_settings(settings)
+
+    def apply_settings(self, settings: DesktopSettings) -> None:
+        row_h = 26 if settings.density == "compact" else (38 if settings.density == "comfortable" else 31)
+        self.table.verticalHeader().setDefaultSectionSize(row_h)
+        self.chart.set_chart_theme(settings.chart_theme)
+        self.chart.set_reduced_motion(settings.reduced_motion)
+        self.outcome_bar.set_reduced_motion(settings.reduced_motion)
 
     def focus_search(self) -> None:
         self.search_input.setFocus()
@@ -180,6 +270,22 @@ class HistoryPage(QWidget):
         self._snapshot = snapshot
         history = (snapshot or {}).get("history") or []
         self._model.set_rows(history)
+
+        counts = {"hit": 0, "miss": 0, "pending": 0, "unverified": 0}
+        for row in history:
+            st = str(row.get("status") or "").strip().lower()
+            if st in counts:
+                counts[st] += 1
+            else:
+                counts["unverified"] += 1
+        labels = {"hit": "TOUCHED", "miss": "NOT TOUCHED", "pending": "PENDING", "unverified": "UNRESOLVED"}
+        for key, pill in self._outcome_pills.items():
+            pill.setText(f"{labels[key]} {counts[key]}")
+
+        resolved = counts["hit"] + counts["miss"]
+        touch_pct = (counts["hit"] / resolved * 100.0) if resolved > 0 else 0.0
+        self.outcome_bar.set_value(touch_pct)
+
         outcomes = (snapshot or {}).get("outcomes") or {}
         hit_rate = outcomes.get("target_hit_rate")
         hit_pct = f"{float(hit_rate) * 100.0:.1f}%" if isinstance(hit_rate, (int, float)) else "—"
@@ -249,6 +355,7 @@ class HistoryPage(QWidget):
     def _clear_detail(self, message: str) -> None:
         self._selected_symbol = ""
         self.open_live_btn.setEnabled(False)
+        self.chart_frame.set_title("DECISION_CUTOFF_CHART")
         self.detail_label.setText(message)
         self.chart.set_chart_context(
             symbol="",
@@ -275,6 +382,9 @@ class HistoryPage(QWidget):
         currency = row.get("quote_currency")
         dp = price_decimals(row.get("reference"))
         charts = (self._snapshot or {}).get("charts") or {}
+        self.chart_frame.set_title(
+            f"{sym} // CUTOFF {feature_sess or 'UNVERIFIED'}" if sym else "DECISION_CUTOFF_CHART"
+        )
 
         self.chart.set_chart_context(
             symbol=sym,

@@ -1,4 +1,4 @@
-"""Candidates workspace: high-density signal table, interactive OHLCV chart, and inspector."""
+"""Candidates workspace: 3-pane SIGNAL_MATRIX, Tactical Price HUD, and Sections A-F Inspector."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ from PySide6.QtCore import QItemSelectionModel, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTableView,
     QVBoxLayout,
@@ -28,11 +28,12 @@ from praecursor.desktop.models.candidates import (
 )
 from praecursor.desktop.services.settings import DesktopSettings
 from praecursor.desktop.widgets.candidate_detail import CandidateDetailPanel
+from praecursor.desktop.widgets.fui_primitives import ChamferedFrame, LBracketSelectionDelegate
 from praecursor.desktop.widgets.price_chart import PriceChartWidget
 
 
 class CandidatesPage(QWidget):
-    """Master-detail trading desk workspace for EGX candidates and chart verification."""
+    """Master-detail tactical trading desk workspace for EGX candidates and chart verification."""
 
     openHistoryRequested = Signal(str)
     openOperationsRequested = Signal()
@@ -48,56 +49,64 @@ class CandidatesPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(10)
+        root.setSpacing(8)
 
-        # Filter Toolbar
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Filter by symbol, company, or reason... (Ctrl+F)")
-        self.search_input.setAccessibleName("Filter candidates")
-        self.search_input.textChanged.connect(self._on_search_changed)
-        bar.addWidget(self.search_input, 1)
-
-        self._bucket_group = QButtonGroup(self)
-        self._bucket_btns: dict[str, QPushButton] = {}
-        for key, label in (("shortlist", "Top 5 Shortlist"), ("eligible", "Eligible"), ("all", "All Signals")):
-            btn = QPushButton(label)
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, k=key: self._set_bucket(k))
-            self._bucket_group.addButton(btn)
-            self._bucket_btns[key] = btn
-            bar.addWidget(btn)
-        self._bucket_btns["shortlist"].setChecked(True)
-
-        self._horizon_group = QButtonGroup(self)
-        self._horizon_btns: dict[str, QPushButton] = {}
-        for key, label in (("next_day", "Next session"), ("swing", "20 sessions")):
-            btn = QPushButton(label)
-            btn.setCheckable(True)
-            btn.clicked.connect(lambda _=False, k=key: self._set_horizon(k))
-            self._horizon_group.addButton(btn)
-            self._horizon_btns[key] = btn
-            bar.addWidget(btn)
-        self._horizon_btns["next_day"].setChecked(True)
-
-        self.count_label = QLabel("0 visible")
-        self.count_label.setProperty("role", "muted")
-        bar.addWidget(self.count_label)
-        root.addLayout(bar)
-
-        # Horizontal Splitter: Left Table | Right (Top Chart + Bottom Detail Drawer)
+        # 3-Pane Horizontal Splitter: SIGNAL_MATRIX | TACTICAL PRICE HUD | INSPECTOR A-F
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.splitterMoved.connect(lambda _pos, _idx: self.splitterMoved.emit(self.splitter.sizes()))
         root.addWidget(self.splitter, 1)
 
-        table_card = QFrame()
-        table_card.setProperty("card", True)
-        table_card.setMinimumWidth(420)
-        table_layout = QVBoxLayout(table_card)
-        table_layout.setContentsMargins(8, 8, 8, 8)
-        table_layout.setSpacing(6)
+        # Left Pane: SIGNAL_MATRIX
+        matrix_card = ChamferedFrame("SIGNAL_MATRIX", hazard_stripes=True, chamfer=10, header_height=26)
+        matrix_card.setMinimumWidth(230)
+        matrix_layout = QVBoxLayout(matrix_card)
+        matrix_layout.setContentsMargins(0, 0, 0, 0)
+        matrix_layout.setSpacing(6)
+
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Filter symbol / reason... (Ctrl+F)")
+        self.search_input.setAccessibleName("Filter candidates")
+        self.search_input.setStyleSheet("min-height: 26px; padding: 2px 8px; font-size: 12px;")
+        self.search_input.textChanged.connect(self._on_search_changed)
+        matrix_layout.addWidget(self.search_input)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(4)
+        btn_style = "min-height: 24px; padding: 2px 6px; font-size: 11px;"
+
+        self._bucket_group = QButtonGroup(self)
+        self._bucket_btns: dict[str, QPushButton] = {}
+        for key, label in (("shortlist", "TOP 5"), ("eligible", "ELIGIBLE"), ("all", "ALL")):
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setStyleSheet(btn_style)
+            btn.clicked.connect(lambda _=False, k=key: self._set_bucket(k))
+            self._bucket_group.addButton(btn)
+            self._bucket_btns[key] = btn
+            ctrl_row.addWidget(btn)
+        self._bucket_btns["shortlist"].setChecked(True)
+
+        ctrl_row.addStretch(1)
+
+        self._horizon_group = QButtonGroup(self)
+        self._horizon_btns: dict[str, QPushButton] = {}
+        for key, label in (("next_day", "1D"), ("swing", "20D")):
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setStyleSheet(btn_style)
+            btn.clicked.connect(lambda _=False, k=key: self._set_horizon(k))
+            self._horizon_group.addButton(btn)
+            self._horizon_btns[key] = btn
+            ctrl_row.addWidget(btn)
+        self._horizon_btns["next_day"].setChecked(True)
+        matrix_layout.addLayout(ctrl_row)
+
+        self.count_label = QLabel("0 visible")
+        self.count_label.setProperty("role", "muted")
+        self.count_label.setWordWrap(True)
+        self.count_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        matrix_layout.addWidget(self.count_label)
 
         self._model = CandidatesTableModel(self)
         self._proxy = CandidatesFilterProxyModel(self)
@@ -115,37 +124,65 @@ class CandidatesPage(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.setAccessibleName("EGX candidate signals table")
+        self.table.setItemDelegate(
+            LBracketSelectionDelegate(score_column=4, score_max=100.0, segments=10, parent=self.table)
+        )
+        # Surface Rank -> Symbol -> Score [|||||||| ] first while preserving logical columns 0..9
+        self.table.horizontalHeader().moveSection(4, 2)
+        self.table.setColumnWidth(0, 42)
+        self.table.setColumnWidth(1, 64)
+        self.table.setColumnWidth(4, 128)
         self.table.selectionModel().currentRowChanged.connect(self._on_current_row_changed)
         self._proxy.modelReset.connect(self._reselect_or_first)
         self._proxy.layoutChanged.connect(self._reselect_or_first)
-        table_layout.addWidget(self.table, 1)
+        matrix_layout.addWidget(self.table, 1)
 
-        self.splitter.addWidget(table_card)
+        self.splitter.addWidget(matrix_card)
 
-        right_pane = QSplitter(Qt.Orientation.Vertical)
-        right_pane.setChildrenCollapsible(False)
-        self.chart = PriceChartWidget(default_bars=settings.chart_bars, parent=self)
+        # Center Pane: TACTICAL PRICE HUD
+        self.chart_frame = ChamferedFrame("TACTICAL PRICE HUD", hazard_stripes=True, chamfer=10, header_height=26)
+        self.chart_frame.setMinimumWidth(290)
+        chart_layout = QVBoxLayout(self.chart_frame)
+        chart_layout.setContentsMargins(0, 0, 0, 0)
+        chart_layout.setSpacing(0)
+        self.chart = PriceChartWidget(
+            default_bars=settings.chart_bars,
+            chart_theme=settings.chart_theme,
+            reduced_motion=settings.reduced_motion,
+            embedded=True,
+            parent=self,
+        )
         self.chart.statusMessage.connect(self.statusMessage.emit)
-        right_pane.addWidget(self.chart)
+        chart_layout.addWidget(self.chart, 1)
+        self.splitter.addWidget(self.chart_frame)
 
+        # Right Pane: INSPECTOR // SECTIONS A-F
         self.detail = CandidateDetailPanel(self)
+        self.detail.setMinimumWidth(240)
         self.detail.openHistoryRequested.connect(self.openHistoryRequested.emit)
         self.detail.openOperationsRequested.connect(self.openOperationsRequested.emit)
         self.detail.statusMessage.connect(self.statusMessage.emit)
-        right_pane.addWidget(self.detail)
-        right_pane.setSizes([360, 320])
-        self.splitter.addWidget(right_pane)
-        self.splitter.setStretchFactor(0, 5)
-        self.splitter.setStretchFactor(1, 6)
+        self.splitter.addWidget(self.detail)
 
-        sizes = settings.candidate_splitter_sizes or [520, 620]
-        if len(sizes) >= 2:
-            self.splitter.setSizes([max(420, sizes[0]), max(460, sizes[1])])
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 5)
+        self.splitter.setStretchFactor(2, 3)
+
+        sizes = settings.candidate_splitter_sizes or []
+        if len(sizes) >= 3:
+            self.splitter.setSizes([max(230, int(sizes[0])), max(290, int(sizes[1])), max(240, int(sizes[2]))])
+        else:
+            self.splitter.setSizes([300, 500, 300])
+
+        self.apply_settings(settings)
 
     def apply_settings(self, settings: DesktopSettings) -> None:
         self._settings = settings
         row_h = 26 if settings.density == "compact" else (38 if settings.density == "comfortable" else 31)
         self.table.verticalHeader().setDefaultSectionSize(row_h)
+        self.chart.set_chart_theme(settings.chart_theme)
+        self.chart.set_reduced_motion(settings.reduced_motion)
+        self.detail.set_reduced_motion(settings.reduced_motion)
 
     def focus_search(self) -> None:
         self.search_input.setFocus()
@@ -220,6 +257,7 @@ class CandidatesPage(QWidget):
 
     def _reselect_or_first(self) -> None:
         if self._proxy.rowCount() == 0:
+            self.chart_frame.set_title("TACTICAL PRICE HUD")
             self.detail.set_candidate(None, self._snapshot)
             self.chart.set_chart_context(
                 symbol="",
@@ -249,6 +287,7 @@ class CandidatesPage(QWidget):
             return
         sym = str(row.get("symbol") or "")
         self._selected_symbol = sym
+        self.chart_frame.set_title(f"{sym} // TACTICAL PRICE HUD" if sym else "TACTICAL PRICE HUD")
         self.detail.set_candidate(row, self._snapshot, horizon=self._horizon)
         charts = (self._snapshot or {}).get("charts") or {}
         bars = charts.get(sym) or []

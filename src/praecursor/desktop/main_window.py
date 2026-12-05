@@ -358,7 +358,7 @@ class MainWindow(QMainWindow):
         try:
             from praecursor.desktop.pages.history import HistoryPage
 
-            page = HistoryPage(self)
+            page = HistoryPage(self, settings=self.settings)
             page.openCandidateRequested.connect(self.open_candidate_symbol)
             page.statusMessage.connect(self.show_toast)
             return page
@@ -545,7 +545,9 @@ class MainWindow(QMainWindow):
         self.rail.set_collapsed(collapsed)
 
     def _on_candidate_splitter_moved(self, sizes: list[int]) -> None:
-        if len(sizes) >= 2:
+        if len(sizes) >= 3:
+            self.settings.candidate_splitter_sizes = [int(sizes[0]), int(sizes[1]), int(sizes[2])]
+        elif len(sizes) >= 2:
             self.settings.candidate_splitter_sizes = [int(sizes[0]), int(sizes[1])]
 
     def _on_workspace_loaded(self, snapshot: dict[str, Any]) -> None:
@@ -642,9 +644,9 @@ class MainWindow(QMainWindow):
             )
         self.rail.set_touch_friendly(updated.touch_friendly)
         self.controller.set_auto_refresh_minutes(updated.auto_refresh_minutes)
-        cand = self._pages.get("candidates")
-        if cand and hasattr(cand, "apply_settings"):
-            cand.apply_settings(updated)
+        for page in self._pages.values():
+            if hasattr(page, "apply_settings"):
+                page.apply_settings(updated)
         for widget in self.findChildren(QWidget):
             if hasattr(widget, "set_reduced_motion"):
                 widget.set_reduced_motion(updated.reduced_motion)

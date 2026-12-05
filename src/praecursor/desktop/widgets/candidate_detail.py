@@ -1,4 +1,4 @@
-"""Candidate Inspector Drawer / Detail Pane (Sections A through F)."""
+"""Candidate Inspector Drawer / Detail Pane (Sections A through F) in Tactical FUI HUD."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -29,20 +30,34 @@ from praecursor.desktop.models.candidates import (
     signal_currency,
 )
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.fui_primitives import ChamferedFrame, RadialArcGauge, SegmentedBar
+from praecursor.desktop.widgets.fui_wireframe import Wireframe3DWidget
 from praecursor.desktop.widgets.source_badge import SourceBadge
 
 
-class CandidateDetailPanel(QFrame):
-    """Structured Sections A-F inspector for a selected EGX signal row."""
+def _num_or_none(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+        return float(val)
+    return None
+
+
+class CandidateDetailPanel(ChamferedFrame):
+    """Structured Sections A-F tactical HUD inspector for a selected EGX signal row."""
 
     openHistoryRequested = Signal(str)
     openOperationsRequested = Signal()
     statusMessage = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setProperty("card", True)
+        super().__init__(
+            "INSPECTOR // SECTIONS A-F",
+            chamfer=10,
+            header_strip=True,
+            hazard_stripes=True,
+            header_height=26,
+            parent=parent,
+        )
         self._row: dict[str, Any] | None = None
         self._snapshot: dict[str, Any] | None = None
         self._horizon: str = "next_day"
@@ -60,58 +75,96 @@ class CandidateDetailPanel(QFrame):
         body = QWidget()
         body.setMinimumWidth(0)
         self._layout = QVBoxLayout(body)
-        self._layout.setContentsMargins(16, 14, 16, 14)
-        self._layout.setSpacing(12)
+        self._layout.setContentsMargins(4, 2, 10, 6)
+        self._layout.setSpacing(10)
         self.scroll.setWidget(body)
 
-        # Section A: Header + Identity + Provenance
-        head_row = QHBoxLayout()
+        # Section A: Header + Identity + Provenance + Gauge
+        sec_a = QFrame()
+        sec_a.setMinimumWidth(0)
+        sec_a.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
+        sec_a_l = QVBoxLayout(sec_a)
+        sec_a_l.setContentsMargins(10, 8, 10, 8)
+        sec_a_l.setSpacing(6)
+
         head_col = QVBoxLayout()
-        head_col.setSpacing(2)
+        head_col.setSpacing(4)
         self.symbol_label = QLabel("No candidate selected")
         self.symbol_label.setProperty("role", "pageTitle")
+        self.symbol_label.setStyleSheet("font-size: 20px;")
+        self.symbol_label.setWordWrap(True)
+        self.symbol_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.rank_badge = SourceBadge("Unranked", variant="neutral")
         self.company_label = QLabel("Choose a row in the table to inspect signal evidence and levels.")
         self.company_label.setProperty("role", "secondary")
         self.company_label.setWordWrap(True)
         self.company_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         head_col.addWidget(self.symbol_label)
+        head_col.addWidget(self.rank_badge, 0, Qt.AlignmentFlag.AlignLeft)
         head_col.addWidget(self.company_label)
-        head_row.addLayout(head_col, 1)
-        self.rank_badge = SourceBadge("Unranked", variant="neutral")
-        head_row.addWidget(self.rank_badge, 0, Qt.AlignmentFlag.AlignTop)
-        self._layout.addLayout(head_row)
+        sec_a_l.addLayout(head_col)
 
-        # Quick action strip
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        self.score_gauge = RadialArcGauge(
+            value=0.0,
+            minimum=0.0,
+            maximum=170.0,
+            span_degrees=200.0,
+            unit_suffix="",
+            caption="SCORE",
+            readout_text="— / 170",
+            parent=sec_a,
+        )
+        self.score_gauge.setMinimumSize(110, 88)
+        self.score_gauge.setFixedHeight(108)
+        sec_a_l.addWidget(self.score_gauge)
+
+        # Quick action strip (compact grid so narrow compact splitters never overflow)
+        actions = QGridLayout()
+        actions.setSpacing(4)
+        act_style = "min-height: 24px; padding: 2px 5px; font-size: 11px;"
         self.copy_btn = QPushButton("Copy Plan")
-        self.copy_btn.setIcon(nav_icon("copy", COLORS["text_secondary"]))
-        self.copy_btn.setIconSize(nav_icon_size())
+        self.copy_btn.setStyleSheet(act_style)
+        self.copy_btn.setMinimumWidth(0)
         self.copy_btn.clicked.connect(self._copy_plan)
-        self.history_btn = QPushButton("View History")
-        self.history_btn.setIcon(nav_icon("history", COLORS["text_secondary"]))
-        self.history_btn.setIconSize(nav_icon_size())
+        self.history_btn = QPushButton("History")
+        self.history_btn.setStyleSheet(act_style)
+        self.history_btn.setMinimumWidth(0)
         self.history_btn.clicked.connect(self._emit_history)
-        self.ops_btn = QPushButton("Sync Status")
-        self.ops_btn.setIcon(nav_icon("operations", COLORS["text_secondary"]))
-        self.ops_btn.setIconSize(nav_icon_size())
+        self.ops_btn = QPushButton("Sync")
+        self.ops_btn.setStyleSheet(act_style)
+        self.ops_btn.setMinimumWidth(0)
         self.ops_btn.clicked.connect(self.openOperationsRequested.emit)
-        actions.addWidget(self.copy_btn)
-        actions.addWidget(self.history_btn)
-        actions.addWidget(self.ops_btn)
-        actions.addStretch(1)
-        self._layout.addLayout(actions)
+        actions.addWidget(self.copy_btn, 0, 0, 1, 2)
+        actions.addWidget(self.history_btn, 1, 0)
+        actions.addWidget(self.ops_btn, 1, 1)
+        actions.setColumnStretch(0, 1)
+        actions.setColumnStretch(1, 1)
+        sec_a_l.addLayout(actions)
+        self._layout.addWidget(sec_a)
 
-        # Section B: Active Plan Levels Grid
+        # Section B (Visual Terrain + Active Plan Levels)
+        sec_b = QFrame()
+        sec_b.setMinimumWidth(0)
+        sec_b.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
+        sec_b_l = QVBoxLayout(sec_b)
+        sec_b_l.setContentsMargins(10, 8, 10, 8)
+        sec_b_l.setSpacing(6)
+
+        self.terrain_mesh = Wireframe3DWidget("terrain_mesh", parent=sec_b)
+        self.terrain_mesh.setMinimumSize(110, 84)
+        self.terrain_mesh.setFixedHeight(104)
+        sec_b_l.addWidget(self.terrain_mesh)
+
         self.plan_title = QLabel("Active Plan Levels (Verified Policy)")
         self.plan_title.setProperty("role", "sectionTitle")
         self.plan_title.setWordWrap(True)
         self.plan_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._layout.addWidget(self.plan_title)
+        self.plan_title.setStyleSheet("border: none; background: transparent;")
+        sec_b_l.addWidget(self.plan_title)
 
         grid = QGridLayout()
-        grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(6)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(4)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         self._kv: dict[str, QLabel] = {}
@@ -130,10 +183,12 @@ class CandidateDetailPanel(QFrame):
             r, c = divmod(idx, 2)
             k_lbl = QLabel(title)
             k_lbl.setProperty("role", "muted")
+            k_lbl.setStyleSheet("border: none; background: transparent;")
             k_lbl.setWordWrap(True)
             k_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             v_lbl = QLabel("—")
             v_lbl.setProperty("mono", True)
+            v_lbl.setStyleSheet("border: none; background: transparent;")
             v_lbl.setWordWrap(True)
             v_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             v_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -141,20 +196,60 @@ class CandidateDetailPanel(QFrame):
             grid.addWidget(v_lbl, r * 2 + 1, c)
             self._key_labels[key] = k_lbl
             self._kv[key] = v_lbl
-        self._layout.addLayout(grid)
+        sec_b_l.addLayout(grid)
+        self._layout.addWidget(sec_b)
 
-        # Section C: Model Scores & Calibration
+        # Section C: Group Segmented Meters + Model Calibration
+        sec_c = QFrame()
+        sec_c.setMinimumWidth(0)
+        sec_c.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
+        sec_c_l = QVBoxLayout(sec_c)
+        sec_c_l.setContentsMargins(10, 8, 10, 8)
+        sec_c_l.setSpacing(6)
+
         self.scores_title = QLabel("Scores & Model Calibration")
         self.scores_title.setProperty("role", "sectionTitle")
+        self.scores_title.setStyleSheet("border: none; background: transparent;")
         self.scores_title.setWordWrap(True)
         self.scores_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._layout.addWidget(self.scores_title)
+        sec_c_l.addWidget(self.scores_title)
+
+        self.group_bars: dict[str, SegmentedBar] = {}
+        self.group_vals: dict[str, QLabel] = {}
+        for key, label in (
+            ("next_day", "NEXT-DAY"),
+            ("swing", "SWING 20D"),
+            ("consensus", "CONSENSUS"),
+            ("quality", "DATA QUALITY"),
+        ):
+            m_row = QHBoxLayout()
+            m_row.setSpacing(6)
+            m_cap = QLabel(label)
+            m_cap.setFont(mono_font(10, weight=QFont.Weight.Bold))
+            m_cap.setStyleSheet(f"color: {COLORS['text_secondary']}; border: none; background: transparent;")
+            m_val = QLabel("—")
+            m_val.setFont(mono_font(10))
+            m_val.setStyleSheet(f"color: {COLORS['text_primary']}; border: none; background: transparent;")
+            m_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            m_row.addWidget(m_cap, 1)
+            m_row.addWidget(m_val)
+            sec_c_l.addLayout(m_row)
+
+            sbar = SegmentedBar(segments=14, value=0.0, minimum=0.0, maximum=100.0, show_frame=False, parent=sec_c)
+            sbar.setMinimumWidth(0)
+            sbar.setFixedHeight(10)
+            sec_c_l.addWidget(sbar)
+            self.group_bars[key] = sbar
+            self.group_vals[key] = m_val
+
         self.scores_body = QLabel("—")
         self.scores_body.setProperty("role", "secondary")
+        self.scores_body.setStyleSheet("border: none; background: transparent;")
         self.scores_body.setWordWrap(True)
         self.scores_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.scores_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._layout.addWidget(self.scores_body)
+        sec_c_l.addWidget(self.scores_body)
+        self._layout.addWidget(sec_c)
 
         # Section D: Selection & Exclusion Rationale
         self.reasons_title = QLabel("Selection Evidence & Eligibility")
@@ -194,6 +289,13 @@ class CandidateDetailPanel(QFrame):
         self._layout.addWidget(self.audit_body)
         self._layout.addStretch(1)
 
+    def set_reduced_motion(self, enabled: bool) -> None:
+        rm = bool(enabled)
+        self.score_gauge.set_reduced_motion(rm)
+        self.terrain_mesh.set_reduced_motion(rm)
+        for sbar in self.group_bars.values():
+            sbar.set_reduced_motion(rm)
+
     def set_candidate(
         self,
         row: dict[str, Any] | None,
@@ -211,6 +313,12 @@ class CandidateDetailPanel(QFrame):
             self.symbol_label.setText("No candidate selected")
             self.company_label.setText("Choose a row in the table to inspect signal evidence and levels.")
             self.rank_badge.set_badge("Unselected", variant="muted")
+            self.score_gauge.set_value(0.0)
+            self.score_gauge.set_readout_text("— / 170")
+            self.terrain_mesh.set_terrain_profile(None)
+            for key, sbar in self.group_bars.items():
+                sbar.set_value(0.0)
+                self.group_vals[key].setText("—")
             self._key_labels["close"].setText("Reference Close")
             for lbl in self._kv.values():
                 lbl.setText("—")
@@ -242,6 +350,59 @@ class CandidateDetailPanel(QFrame):
         plan_ver = active_plan.get("policy") or ((snapshot or {}).get("plan_versions") or {}).get(self._horizon) or "—"
         plan_status = active_plan.get("status") or ("Available" if row.get(tgt_key) is not None else "Unavailable")
 
+        # Update Gauge & Terrain Mesh from real scores / component metrics
+        opp_val = _num_or_none(row.get("opportunity_score"))
+        nd_val = _num_or_none(row.get("next_day_score"))
+        sw_val = _num_or_none(row.get("swing_score"))
+        cons_val = _num_or_none(row.get("consensus_confidence"))
+        dq_val = _num_or_none(row.get("data_quality_score"))
+
+        if opp_val is not None:
+            self.score_gauge.set_value(opp_val)
+            self.score_gauge.set_readout_text(f"{opp_val:.0f} / 170")
+        elif nd_val is not None:
+            scaled = nd_val * 1.7
+            self.score_gauge.set_value(scaled)
+            self.score_gauge.set_readout_text(f"{nd_val:.1f} / 100")
+        else:
+            self.score_gauge.set_value(0.0)
+            self.score_gauge.set_readout_text("— / 170")
+
+        cons_pct = (cons_val * 100.0 if cons_val <= 1.0 else cons_val) if cons_val is not None else None
+        dq_pct = (dq_val * 100.0 if dq_val <= 1.0 else dq_val) if dq_val is not None else None
+        self.group_bars["next_day"].set_value(nd_val or 0.0)
+        self.group_vals["next_day"].setText(f"{nd_val:.1f}" if nd_val is not None else "—")
+        self.group_bars["swing"].set_value(sw_val or 0.0)
+        self.group_vals["swing"].setText(f"{sw_val:.1f}" if sw_val is not None else "—")
+        self.group_bars["consensus"].set_value(cons_pct or 0.0)
+        self.group_vals["consensus"].setText(f"{cons_pct:.0f}%" if cons_pct is not None else "—")
+        self.group_bars["quality"].set_value(dq_pct or 0.0)
+        self.group_vals["quality"].setText(f"{dq_pct:.0f}%" if dq_pct is not None else "—")
+
+        # Sculpt terrain mesh from score_components if present, else normalized signal profile + volatility
+        raw_comps = row.get("score_components")
+        weights: list[float] = []
+        if isinstance(raw_comps, list) and raw_comps:
+            for item in raw_comps[:8]:
+                if isinstance(item, dict):
+                    sc = _num_or_none(item.get("score"))
+                    mx = _num_or_none(item.get("max_score")) or 10.0
+                    if sc is not None and mx > 0:
+                        weights.append(max(0.0, min(1.0, sc / mx)))
+        if not weights:
+            for w in (
+                (opp_val / 170.0) if opp_val is not None else None,
+                (nd_val / 100.0) if nd_val is not None else None,
+                (sw_val / 100.0) if sw_val is not None else None,
+                (cons_pct / 100.0) if cons_pct is not None else None,
+            ):
+                if w is not None:
+                    weights.append(w)
+        atr_num = _num_or_none(active_plan.get("atr14"))
+        close_num = _num_or_none(row.get("latest_close"))
+        volatility = (atr_num / close_num * 10.0) if (atr_num is not None and close_num and close_num > 0) else 0.35
+        self.terrain_mesh.set_terrain_profile(weights or [0.3, 0.3, 0.3, 0.3], volatility=volatility)
+
         self.plan_title.setText(f"Active Plan Levels ({h_label} · {plan_ver})")
         self._key_labels["close"].setText(f"Reference Close ({cur_display})")
         self._key_labels["target"].setText(f"{'Next-Day' if self._horizon == 'next_day' else 'Swing (20D)'} Target")
@@ -255,10 +416,10 @@ class CandidateDetailPanel(QFrame):
         self._kv["atr14"].setText(fmt_price(active_plan.get("atr14"), currency, decimals=dp))
         self._kv["cost_bps"].setText(fmt_num(active_plan.get("scenario_cost_bps"), 0))
 
-        nd_prob = row.get("next_day_probability")
-        nd_prob_txt = f"{float(nd_prob) * 100.0:.1f}%" if isinstance(nd_prob, (int, float)) and not isinstance(nd_prob, bool) and math.isfinite(float(nd_prob)) else "—"
-        sw_prob = row.get("swing_probability")
-        sw_prob_txt = f"{float(sw_prob) * 100.0:.1f}%" if isinstance(sw_prob, (int, float)) and not isinstance(sw_prob, bool) and math.isfinite(float(sw_prob)) else "—"
+        nd_prob = _num_or_none(row.get("next_day_probability"))
+        nd_prob_txt = f"{nd_prob * 100.0:.1f}%" if nd_prob is not None else "—"
+        sw_prob = _num_or_none(row.get("swing_probability"))
+        sw_prob_txt = f"{sw_prob * 100.0:.1f}%" if sw_prob is not None else "—"
         self.scores_body.setText(
             f"Next-Day: score {fmt_num(row.get('next_day_score'), 1)}/100 ({row.get('next_day_label') or '—'}) · "
             f"prob {nd_prob_txt} · model {row.get('model_version') or '—'}\n"

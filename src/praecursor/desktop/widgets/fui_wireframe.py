@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Sequence
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
@@ -173,14 +174,35 @@ def _build_sphere_grid_mesh(lat_steps: int = 10, lon_steps: int = 18) -> tuple[n
     return np.asarray(verts_list, dtype=np.float64), np.asarray(edges, dtype=np.int32)
 
 
-def _build_terrain_mesh(grid_n: int = 18) -> tuple[np.ndarray, np.ndarray]:
+def _build_terrain_mesh_from_profile(
+    weights: Sequence[float] | None = None,
+    volatility: float = 0.5,
+    grid_n: int = 18,
+) -> tuple[np.ndarray, np.ndarray]:
     xs = np.linspace(-1.5, 1.5, grid_n)
     zs = np.linspace(-1.5, 1.5, grid_n)
     xx, zz = np.meshgrid(xs, zs, indexing="xy")
-    peak1 = 0.85 * np.exp(-((xx - 0.35) ** 2 + (zz + 0.15) ** 2) * 1.9)
-    peak2 = 0.55 * np.exp(-((xx + 0.55) ** 2 + (zz - 0.45) ** 2) * 2.4)
-    ripple = 0.12 * np.cos(xx * 3.1) * np.sin(zz * 2.6)
-    yy = peak1 + peak2 + ripple - 0.35
+
+    w_list = [max(0.0, min(1.0, float(v))) for v in (weights or ())]
+    vol = max(0.05, min(1.0, float(volatility)))
+    if not w_list:
+        peak1 = 0.85 * np.exp(-((xx - 0.35) ** 2 + (zz + 0.15) ** 2) * 1.9)
+        peak2 = 0.55 * np.exp(-((xx + 0.55) ** 2 + (zz - 0.45) ** 2) * 2.4)
+        ripple = 0.12 * np.cos(xx * 3.1) * np.sin(zz * 2.6)
+        yy = peak1 + peak2 + ripple - 0.35
+    else:
+        anchors = (
+            (-0.55, -0.45, 2.0),
+            (0.45, -0.35, 1.9),
+            (-0.35, 0.52, 2.2),
+            (0.52, 0.45, 2.1),
+        )
+        yy = np.full_like(xx, -0.42, dtype=np.float64)
+        for idx, (ax, az, spread) in enumerate(anchors):
+            w_val = w_list[idx % len(w_list)]
+            yy += (0.25 + 0.95 * w_val) * np.exp(-((xx - ax) ** 2 + (zz - az) ** 2) * spread)
+        yy += (0.04 + 0.14 * vol) * np.cos(xx * (2.6 + vol * 1.6)) * np.sin(zz * (2.4 + vol * 1.4))
+
     verts = np.stack([xx.ravel(), yy.ravel(), zz.ravel()], axis=1)
 
     edges: list[tuple[int, int]] = []
@@ -192,6 +214,10 @@ def _build_terrain_mesh(grid_n: int = 18) -> tuple[np.ndarray, np.ndarray]:
             if i + 1 < grid_n:
                 edges.append((idx, idx + grid_n))
     return verts, np.asarray(edges, dtype=np.int32)
+
+
+def _build_terrain_mesh(grid_n: int = 18) -> tuple[np.ndarray, np.ndarray]:
+    return _build_terrain_mesh_from_profile(None, 0.5, grid_n=grid_n)
 
 
 _MESH_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
@@ -224,7 +250,11 @@ class Wireframe3DWidget(_AnimatedFuiCanvas):
         super().__init__(reduced_motion=reduced_motion, interval_ms=interval_ms, parent=parent)
         self._mode = mode if mode in self.SUPPORTED_MODES else "torus"
         self._angle = 0.45
-        self.setMinimumSize(140, 110)
+        self._custom_terrain: tuple[np.ndarray, np.ndarray] | None = None
+        self._terrain_weights: tuple[float, ...] = ()
+        self._breadth_ratio = 0.5
+        self._universe_ratio = 0.5
+        self.setMinimumSize(120, 90)
 
     def sizeHint(self) -> QSize:
         return QSize(220, 150)
@@ -238,6 +268,32 @@ class Wireframe3DWidget(_AnimatedFuiCanvas):
             self._mode = resolved
             self.update()
 
+    def set_terrain_profile(
+        self,
+        weights: Sequence[float] | None,
+        *,
+        volatility: float = 0.5,
+    ) -> None:
+        """Sculpt the terrain_mesh wireframe from real normalized component/score weights."""
+        if not weights:
+            self._custom_terrain = None
+            self._terrain_weights = ()
+            self.update()
+            return
+        clamped = tuple(max(0.0, min(1.0, float(v))) for v in weights)
+        self._terrain_weights = clamped
+        self._custom_terrain = _build_terrain_mesh_from_profile(clamped, volatility=volatility)
+        self.update()
+
+    def terrain_profile(self) -> tuple[float, ...]:
+        return self._terrain_weights
+
+    def set_regime_metrics(self, *, breadth_ratio: float = 0.5, universe_ratio: float = 0.5) -> None:
+        """Modulate sphere_grid telemetry scale and spin from observed breadth/universe ratios."""
+        self._breadth_ratio = max(0.0, min(1.0, float(breadth_ratio)))
+        self._universe_ratio = max(0.0, min(1.0, float(universe_ratio)))
+        self.update()
+
     def rotation_angle(self) -> float:
         return self._angle
 
@@ -247,7 +303,8 @@ class Wireframe3DWidget(_AnimatedFuiCanvas):
         return self._angle
 
     def _on_tick(self) -> None:
-        self.step_angle(0.032)
+        step = 0.018 + 0.024 * self._breadth_ratio if self._mode == "sphere_grid" else 0.032
+        self.step_angle(step)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -260,7 +317,10 @@ class Wireframe3DWidget(_AnimatedFuiCanvas):
         painter.fillRect(rect, QColor(COLORS["surface"]))
         draw_corner_brackets(painter, rect.adjusted(2.0, 2.0, -2.0, -2.0), length=8.0, color=COLORS["control_border"], thickness=1.0)
 
-        verts, edges = _get_mesh(self._mode)
+        if self._mode == "terrain_mesh" and self._custom_terrain is not None:
+            verts, edges = self._custom_terrain
+        else:
+            verts, edges = _get_mesh(self._mode)
         yaw = self._angle
         pitch = 0.48 if self._mode == "torus" else (0.36 if self._mode == "sphere_grid" else 0.58)
 
@@ -275,7 +335,8 @@ class Wireframe3DWidget(_AnimatedFuiCanvas):
 
         cam_dist = 4.2
         denom = np.maximum(0.6, cam_dist - z)
-        scale = min(rect.width(), rect.height()) * (0.98 if self._mode == "torus" else 0.88)
+        mode_scale = 0.98 if self._mode == "torus" else ((0.84 + 0.12 * self._universe_ratio) if self._mode == "sphere_grid" else 0.88)
+        scale = min(rect.width(), rect.height()) * mode_scale
         cx_px = rect.center().x()
         cy_px = rect.center().y() + (rect.height() * 0.04 if self._mode == "sphere_grid" else 0.0)
 
@@ -315,9 +376,11 @@ class HarmonicWaveWidget(_AnimatedFuiCanvas):
         super().__init__(reduced_motion=reduced_motion, interval_ms=interval_ms, parent=parent)
         self._strands = max(3, int(strands))
         self._phase = 0.0
+        self._breadth_ratio = 0.5
+        self._eligible_ratio = 0.5
         self._xs = np.linspace(0.0, 1.0, 120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setMinimumSize(160, 56)
+        self.setMinimumSize(120, 48)
 
     def sizeHint(self) -> QSize:
         return QSize(320, 68)
@@ -334,8 +397,14 @@ class HarmonicWaveWidget(_AnimatedFuiCanvas):
         self._strands = max(3, int(count))
         self.update()
 
+    def set_metrics(self, *, breadth_ratio: float = 0.5, eligible_ratio: float = 0.5) -> None:
+        """Modulate wave amplitude and beat frequency from real snapshot breadth metrics."""
+        self._breadth_ratio = max(0.0, min(1.0, float(breadth_ratio)))
+        self._eligible_ratio = max(0.0, min(1.0, float(eligible_ratio)))
+        self.update()
+
     def _on_tick(self) -> None:
-        self.step_phase(0.075)
+        self.step_phase(0.045 + 0.055 * self._breadth_ratio)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -351,8 +420,9 @@ class HarmonicWaveWidget(_AnimatedFuiCanvas):
 
         t = self._xs
         # Tapered ends + beat envelope matching Sample 1's harmonic ribbon
-        envelope = np.sin(math.pi * t) * (0.45 + 0.55 * np.abs(np.cos(2.5 * math.pi * t + self._phase * 0.2)))
-        amp = rect.height() * 0.42
+        beat_freq = 1.8 + 1.6 * self._eligible_ratio
+        envelope = np.sin(math.pi * t) * (0.45 + 0.55 * np.abs(np.cos(beat_freq * math.pi * t + self._phase * 0.2)))
+        amp = rect.height() * (0.24 + 0.22 * self._breadth_ratio)
         px_x = rect.left() + t * rect.width()
 
         for s_idx in range(self._strands):

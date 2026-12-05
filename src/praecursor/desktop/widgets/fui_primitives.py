@@ -24,8 +24,9 @@ from PySide6.QtGui import (
     QPen,
     QPolygonF,
 )
-from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
+from PySide6.QtWidgets import QFrame, QSizePolicy, QStyle, QStyledItemDelegate, QWidget
 
+from praecursor.desktop.models.candidates import SORT_ROLE
 from praecursor.desktop.theme import COLORS, heading_font, mono_font
 
 
@@ -556,6 +557,7 @@ class RadialArcGauge(QWidget):
         span_degrees: float = 200.0,
         unit_suffix: str = "%",
         caption: str = "",
+        readout_text: str | None = None,
         reduced_motion: bool = False,
         parent: QWidget | None = None,
     ) -> None:
@@ -565,11 +567,12 @@ class RadialArcGauge(QWidget):
         self._span_degrees = max(90.0, min(270.0, float(span_degrees)))
         self._unit_suffix = str(unit_suffix or "")
         self._caption = str(caption or "")
+        self._readout_text: str | None = str(readout_text) if readout_text is not None else None
         self._reduced_motion = bool(reduced_motion)
         self._value = self._clamp(float(value))
         self._display_value = self._value
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumSize(140, 100)
+        self.setMinimumSize(110, 88)
 
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(360)
@@ -618,6 +621,10 @@ class RadialArcGauge(QWidget):
 
     def set_caption(self, text: str) -> None:
         self._caption = str(text or "")
+        self.update()
+
+    def set_readout_text(self, text: str | None) -> None:
+        self._readout_text = str(text) if text is not None else None
         self.update()
 
     def set_value(self, value: float, *, animate: bool = True) -> None:
@@ -727,9 +734,9 @@ class RadialArcGauge(QWidget):
         painter.setPen(QColor(COLORS["text_primary"]))
         val_font = heading_font(15)
         painter.setFont(val_font)
-        readout = f"{self._value:.0f}{self._unit_suffix}"
+        readout = self._readout_text if self._readout_text is not None else f"{self._value:.0f}{self._unit_suffix}"
         painter.drawText(
-            QRectF(cx - 56.0, cy + 6.0, 112.0, 20.0),
+            QRectF(cx - 72.0, cy + 6.0, 144.0, 20.0),
             Qt.AlignmentFlag.AlignCenter,
             readout,
         )
@@ -831,3 +838,116 @@ class HazardBadge(QWidget):
             painter.drawText(bot_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._subtext.upper())
         else:
             painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._text.upper())
+
+
+class LBracketSelectionDelegate(QStyledItemDelegate):
+    """Monochrome table item delegate painting inline segmented score bars and L-bracket row selection."""
+
+    def __init__(
+        self,
+        *,
+        score_column: int | None = None,
+        score_max: float = 100.0,
+        segments: int = 10,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._score_column = score_column
+        self._score_max = max(1.0, float(score_max))
+        self._segments = max(4, int(segments))
+
+    def _visual_edge_flags(self, index) -> tuple[bool, bool]:
+        view = self.parent()
+        header = view.horizontalHeader() if view is not None and hasattr(view, "horizontalHeader") else None
+        if header is None:
+            model = index.model()
+            col_count = model.columnCount() if model is not None else 1
+            return index.column() == 0, index.column() == max(0, col_count - 1)
+        vis_indices = [
+            header.visualIndex(c)
+            for c in range(header.count())
+            if not header.isSectionHidden(c)
+        ]
+        if not vis_indices:
+            return True, True
+        cur_vis = header.visualIndex(index.column())
+        return cur_vis == min(vis_indices), cur_vis == max(vis_indices)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        painter.save()
+        rect = QRectF(option.rect)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+
+        if selected:
+            bg = QColor("#181818")
+        elif hovered:
+            bg = QColor(COLORS["surface_hover"])
+        elif index.row() % 2 == 1:
+            bg = QColor(COLORS["surface_raised"])
+        else:
+            bg = QColor(COLORS["surface"])
+        painter.fillRect(rect, bg)
+
+        if self._score_column is not None and index.column() == self._score_column:
+            text = str(index.data(Qt.ItemDataRole.DisplayRole) or "—")
+            raw_val = index.data(SORT_ROLE)
+            ratio = 0.0
+            if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool) and math.isfinite(float(raw_val)):
+                ratio = max(0.0, min(1.0, float(raw_val) / self._score_max))
+
+            painter.setFont(mono_font(12, weight=QFont.Weight.Bold if selected else QFont.Weight.Normal))
+            painter.setPen(QColor(COLORS["text_primary"] if selected else COLORS["text_secondary"]))
+            text_w = min(46.0, rect.width() * 0.45)
+            text_rect = QRectF(rect.left() + 6.0, rect.top(), text_w, rect.height())
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+
+            bar_left = text_rect.right() + 6.0
+            bar_right = rect.right() - 8.0
+            if bar_right - bar_left >= 24.0:
+                bar_h = min(10.0, max(6.0, rect.height() * 0.38))
+                bar_top = rect.center().y() - bar_h * 0.5
+                gap = 2.0
+                cell_w = (bar_right - bar_left - gap * (self._segments - 1)) / self._segments
+                if cell_w >= 1.5:
+                    filled = ratio * self._segments
+                    off_c = QColor("#1F1F1F")
+                    on_c = QColor(COLORS["text_primary"])
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    for seg_idx in range(self._segments):
+                        sx = bar_left + seg_idx * (cell_w + gap)
+                        amt = max(0.0, min(1.0, filled - seg_idx))
+                        painter.setBrush(_lerp_gray(off_c, on_c, amt))
+                        painter.drawRect(QRectF(sx, bar_top, cell_w, bar_h))
+        else:
+            text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+            align_data = index.data(Qt.ItemDataRole.TextAlignmentRole)
+            align = Qt.AlignmentFlag(align_data) if align_data is not None else (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            painter.setFont(mono_font(12, weight=QFont.Weight.Bold if selected else QFont.Weight.Normal))
+            painter.setPen(QColor(COLORS["text_primary"] if selected else COLORS["text_secondary"]))
+            painter.drawText(rect.adjusted(8.0, 2.0, -8.0, -2.0), align, text)
+
+        if selected:
+            line_pen = QPen(QColor(COLORS["border_active"]), 1.0)
+            painter.setPen(line_pen)
+            painter.drawLine(QPointF(rect.left(), rect.top() + 0.5), QPointF(rect.right(), rect.top() + 0.5))
+            painter.drawLine(QPointF(rect.left(), rect.bottom() - 0.5), QPointF(rect.right(), rect.bottom() - 0.5))
+            is_left, is_right = self._visual_edge_flags(index)
+            arm = min(8.0, rect.height() * 0.35)
+            bracket_pen = QPen(QColor(COLORS["border_active"]), 2.0)
+            bracket_pen.setCapStyle(Qt.PenCapStyle.SquareCap)
+            painter.setPen(bracket_pen)
+            if is_left:
+                x0 = rect.left() + 1.0
+                painter.drawLine(QPointF(x0, rect.top() + 1.0), QPointF(x0 + arm, rect.top() + 1.0))
+                painter.drawLine(QPointF(x0, rect.top() + 1.0), QPointF(x0, rect.top() + 1.0 + arm))
+                painter.drawLine(QPointF(x0, rect.bottom() - 1.0), QPointF(x0 + arm, rect.bottom() - 1.0))
+                painter.drawLine(QPointF(x0, rect.bottom() - 1.0), QPointF(x0, rect.bottom() - 1.0 - arm))
+            if is_right:
+                x1 = rect.right() - 1.0
+                painter.drawLine(QPointF(x1, rect.top() + 1.0), QPointF(x1 - arm, rect.top() + 1.0))
+                painter.drawLine(QPointF(x1, rect.top() + 1.0), QPointF(x1, rect.top() + 1.0 + arm))
+                painter.drawLine(QPointF(x1, rect.bottom() - 1.0), QPointF(x1 - arm, rect.bottom() - 1.0))
+                painter.drawLine(QPointF(x1, rect.bottom() - 1.0), QPointF(x1, rect.bottom() - 1.0 - arm))
+
+        painter.restore()

@@ -1,4 +1,4 @@
-"""Native QPainter monochrome OHLCV financial chart widget on the #E5E5E5 plot surface."""
+"""Native QPainter monochrome OHLCV financial chart widget supporting Tactical Obsidian and Paper Light."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPen,
     QPixmap,
+    QPolygonF,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -36,7 +37,63 @@ from PySide6.QtWidgets import (
 
 from praecursor.desktop.models.candidates import price_decimals
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.source_badge import SourceBadge
+
+_CHART_PALETTES: dict[str, dict[str, str]] = {
+    "tactical_dark": {
+        "bg": COLORS["chart_dark_bg"],
+        "border": "#3A3A3A",
+        "grid": "#1B1B1B",
+        "grid_v": "#141414",
+        "axis_text": COLORS["chart_dark_secondary"],
+        "text": COLORS["chart_dark_text"],
+        "candle_ink": "#F5F5F5",
+        "candle_bear_fill": "#E5E5E5",
+        "candle_later": "#666666",
+        "vol_bull": "#7E7E7E",
+        "vol_bear": "#C8C8C8",
+        "vol_later": "#3E3E3E",
+        "gap_line": "#404040",
+        "lvl_close": "#A8A8A8",
+        "lvl_target": "#F5F5F5",
+        "lvl_stop": "#CCCCCC",
+        "lvl_shadow": "#707070",
+        "tag_hi_bg": "#F5F5F5",
+        "tag_hi_fg": "#000000",
+        "tag_lo_bg": "#262626",
+        "tag_lo_fg": "#F5F5F5",
+        "cutoff": "#D8D8D8",
+        "crosshair": "#D8D8D8",
+        "reticle": "#F5F5F5",
+    },
+    "paper_light": {
+        "bg": COLORS["plot_background"],
+        "border": "#BDBDBD",
+        "grid": COLORS["plot_grid"],
+        "grid_v": "#CCCCCC",
+        "axis_text": COLORS["plot_secondary"],
+        "text": COLORS["plot_text"],
+        "candle_ink": "#111111",
+        "candle_bear_fill": "#111111",
+        "candle_later": "#666666",
+        "vol_bull": "#757575",
+        "vol_bear": "#242424",
+        "vol_later": "#9C9C9C",
+        "gap_line": "#B3B3B3",
+        "lvl_close": "#555555",
+        "lvl_target": "#111111",
+        "lvl_stop": "#2D2D2D",
+        "lvl_shadow": "#6B6B6B",
+        "tag_hi_bg": "#1A1A1A",
+        "tag_hi_fg": "#F4F4F4",
+        "tag_lo_bg": "#555555",
+        "tag_lo_fg": "#F4F4F4",
+        "cutoff": "#222222",
+        "crosshair": "#111111",
+        "reticle": "#111111",
+    },
+}
 
 
 def compute_price_domain(
@@ -94,22 +151,31 @@ def detect_gap_indices(bars: list[list[Any]]) -> set[int]:
 
 
 class _PlotCanvas(QWidget):
-    """High-contrast pale-field (#E5E5E5) native QPainter candlestick + volume canvas."""
+    """High-contrast tactical monochrome QPainter candlestick + volume canvas."""
 
     cursorChanged = Signal(int)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        chart_theme: str = "tactical_dark",
+        reduced_motion: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(250)
+        self.setMinimumHeight(230)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setAccessibleName("Price and volume candlestick chart")
 
+        self._chart_theme: str = chart_theme if chart_theme in _CHART_PALETTES else "tactical_dark"
+        self._reduced_motion: bool = bool(reduced_motion)
         self._all_bars: list[list[Any]] = []
         self._window_count: int = 60
         self._pan_offset: int = 0
         self._cursor_idx: int | None = None
+        self._anim_idx: float | None = None
         self._cutoff_session: str | None = None
         self._empty_message: str = "No OHLCV history stored for this symbol."
         self._price_dp: int = 2
@@ -118,6 +184,56 @@ class _PlotCanvas(QWidget):
         self._show_shadow: bool = False
         self._drag_start_x: float | None = None
         self._drag_start_pan: int = 0
+
+        self._crosshair_anim = QVariantAnimation(self)
+        self._crosshair_anim.setDuration(90)
+        self._crosshair_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._crosshair_anim.valueChanged.connect(self._on_crosshair_anim)
+
+    def chart_theme(self) -> str:
+        return self._chart_theme
+
+    def set_chart_theme(self, theme: str) -> None:
+        resolved = theme if theme in _CHART_PALETTES else "tactical_dark"
+        if resolved != self._chart_theme:
+            self._chart_theme = resolved
+            self.update()
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        if self._reduced_motion:
+            self._crosshair_anim.stop()
+            self._anim_idx = float(self._cursor_idx) if self._cursor_idx is not None else None
+            self.update()
+
+    def is_animating(self) -> bool:
+        return self._crosshair_anim.state() == QVariantAnimation.State.Running
+
+    def _on_crosshair_anim(self, val: object) -> None:
+        self._anim_idx = float(val)
+        self.update()
+
+    def _set_cursor_index(self, idx: int | None, *, animate: bool = True) -> None:
+        self._cursor_idx = idx
+        if idx is None:
+            self._crosshair_anim.stop()
+            self._anim_idx = None
+            return
+        target = float(idx)
+        if not animate or self._reduced_motion or not self.isVisible() or self._anim_idx is None:
+            self._crosshair_anim.stop()
+            self._anim_idx = target
+            return
+        self._crosshair_anim.stop()
+        self._crosshair_anim.setStartValue(self._anim_idx)
+        self._crosshair_anim.setEndValue(target)
+        self._crosshair_anim.start()
+
+    def hideEvent(self, event) -> None:
+        self._crosshair_anim.stop()
+        if self._cursor_idx is not None:
+            self._anim_idx = float(self._cursor_idx)
+        super().hideEvent(event)
 
     def set_data(
         self,
@@ -142,7 +258,8 @@ class _PlotCanvas(QWidget):
         self._show_shadow = show_shadow
         if reset_view:
             self._pan_offset = 0
-            self._cursor_idx = len(self.visible_bars()) - 1 if self.visible_bars() else None
+            vis = self.visible_bars()
+            self._set_cursor_index(len(vis) - 1 if vis else None, animate=False)
         else:
             max_pan = max(0, len(self._all_bars) - self._window_count)
             self._pan_offset = max(0, min(self._pan_offset, max_pan))
@@ -153,7 +270,7 @@ class _PlotCanvas(QWidget):
         self._window_count = max(10, min(120, int(count)))
         self._pan_offset = 0
         vis = self.visible_bars()
-        self._cursor_idx = len(vis) - 1 if vis else None
+        self._set_cursor_index(len(vis) - 1 if vis else None, animate=False)
         self._update_a11y_description()
         self.update()
 
@@ -164,7 +281,7 @@ class _PlotCanvas(QWidget):
     def reset_view(self) -> None:
         self._pan_offset = 0
         vis = self.visible_bars()
-        self._cursor_idx = len(vis) - 1 if vis else None
+        self._set_cursor_index(len(vis) - 1 if vis else None, animate=False)
         self.update()
 
     def visible_bars(self) -> list[list[Any]]:
@@ -185,7 +302,7 @@ class _PlotCanvas(QWidget):
 
     def clear_cursor(self) -> bool:
         if self._cursor_idx is not None:
-            self._cursor_idx = None
+            self._set_cursor_index(None, animate=False)
             self.update()
             self.cursorChanged.emit(-1)
             return True
@@ -205,6 +322,16 @@ class _PlotCanvas(QWidget):
         self.render_chart(painter, self.rect(), footer_caption=None)
         painter.end()
 
+    def _resolve_level_colors(self, pal: dict[str, str], role_or_hex: str) -> tuple[QColor, bool]:
+        key = str(role_or_hex or "").lower()
+        if key in ("target", "#111111", "#f5f5f5"):
+            return QColor(pal["lvl_target"]), True
+        if key in ("stop", "#2d2d2d", "#cccccc"):
+            return QColor(pal["lvl_stop"]), False
+        if key in ("shadow", "#6b6b6b", "#707070"):
+            return QColor(pal["lvl_shadow"]), False
+        return QColor(pal["lvl_close"]), False
+
     def render_chart(
         self,
         painter: QPainter,
@@ -213,18 +340,20 @@ class _PlotCanvas(QWidget):
         footer_caption: str | None = None,
     ) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        bg = QColor(COLORS["plot_background"])
-        ink = QColor(COLORS["plot_text"])
-        grid_color = QColor(COLORS["plot_grid"])
-        secondary = QColor(COLORS["plot_secondary"])
+        pal = _CHART_PALETTES.get(self._chart_theme, _CHART_PALETTES["tactical_dark"])
+        bg = QColor(pal["bg"])
+        ink = QColor(pal["text"])
+        grid_color = QColor(pal["grid"])
+        grid_v_color = QColor(pal["grid_v"])
+        secondary = QColor(pal["axis_text"])
         painter.fillRect(bounds, bg)
 
         # Border & outer margins
-        painter.setPen(QPen(QColor("#BDBDBD"), 1))
+        painter.setPen(QPen(QColor(pal["border"]), 1))
         painter.drawRect(bounds.adjusted(0, 0, -1, -1))
 
         footer_h = 24 if footer_caption else 0
-        left_m, top_m, right_m, bottom_m = 14, 14, 96, 26 + footer_h
+        left_m, top_m, right_m, bottom_m = 12, 12, 104, 26 + footer_h
         plot_w = max(80, bounds.width() - left_m - right_m)
         plot_h = max(80, bounds.height() - top_m - bottom_m)
         price_h = int(plot_h * 0.74)
@@ -255,8 +384,15 @@ class _PlotCanvas(QWidget):
             ratio = (px - p_min) / max(1e-9, p_max - p_min)
             return float(price_rect.bottom() - ratio * price_rect.height())
 
+        # Fine vertical coordinate gridlines
+        v_steps = 6
+        painter.setPen(QPen(grid_v_color, 1))
+        for vs in range(1, v_steps):
+            vx = float(price_rect.left() + (price_rect.width() * vs) / v_steps)
+            painter.drawLine(QPointF(vx, price_rect.top()), QPointF(vx, vol_rect.bottom()))
+
         # Horizontal price gridlines & right-axis labels
-        grid_font = QFont("Cascadia Mono", 8)
+        grid_font = mono_font(10)
         painter.setFont(grid_font)
         for step in range(5):
             frac = step / 4.0
@@ -266,10 +402,18 @@ class _PlotCanvas(QWidget):
             painter.drawLine(QPointF(price_rect.left(), gy), QPointF(price_rect.right(), gy))
             painter.setPen(secondary)
             painter.drawText(
-                QRectF(price_rect.right() + 6, gy - 8, right_m - 10, 16),
+                QRectF(price_rect.right() + 8, gy - 8, right_m - 12, 16),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 f"{val:.{self._price_dp}f}",
             )
+
+        # Ruler ticks along bottom edge
+        painter.setPen(QPen(grid_color, 1))
+        tick_count = max(12, min(48, int(plot_w // 12)))
+        for t_idx in range(tick_count + 1):
+            tx = float(price_rect.left() + (price_rect.width() * t_idx) / tick_count)
+            t_len = 5.0 if t_idx % 4 == 0 else 2.5
+            painter.drawLine(QPointF(tx, vol_rect.bottom()), QPointF(tx, vol_rect.bottom() + t_len))
 
         n = len(vis)
         slot_w = price_rect.width() / max(1, n)
@@ -279,12 +423,15 @@ class _PlotCanvas(QWidget):
         vols = [float(b[5]) for b in vis if len(b) >= 6 and math.isfinite(float(b[5]))]
         v_max = max(vols) if vols and max(vols) > 0 else 1.0
 
-        # Missing-session vertical gap markers + optional post-cutoff verification wash
+        candle_base_ink = QColor(pal["candle_ink"])
+        candle_bear_fill = QColor(pal["candle_bear_fill"])
+        candle_later_ink = QColor(pal["candle_later"])
+
         for idx, bar in enumerate(vis):
             cx = float(price_rect.left() + (idx + 0.5) * slot_w)
             is_later = bool(self._cutoff_session and str(bar[0]) > self._cutoff_session)
             if idx in gaps:
-                gap_pen = QPen(QColor("#B3B3B3"), 1, Qt.PenStyle.DotLine)
+                gap_pen = QPen(QColor(pal["gap_line"]), 1, Qt.PenStyle.DotLine)
                 painter.setPen(gap_pen)
                 painter.drawLine(
                     QPointF(price_rect.left() + idx * slot_w, price_rect.top()),
@@ -292,7 +439,7 @@ class _PlotCanvas(QWidget):
                 )
 
             o, h, l, c, v = float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4]), float(bar[5])
-            candle_ink = QColor("#666666") if is_later else ink
+            candle_ink = candle_later_ink if is_later else candle_base_ink
             painter.setPen(QPen(candle_ink, 1.25))
             painter.drawLine(QPointF(cx, y_price(h)), QPointF(cx, y_price(l)))
 
@@ -305,54 +452,83 @@ class _PlotCanvas(QWidget):
                 painter.setPen(QPen(candle_ink, 1.35))
                 painter.drawRect(box)
             else:
-                painter.fillRect(box, candle_ink)
+                painter.fillRect(box, candle_later_ink if is_later else candle_bear_fill)
 
             # Volume bar
             vh = (max(0.0, v) / v_max) * vol_rect.height()
             v_box = QRectF(cx - body_w / 2.0, vol_rect.bottom() - vh, body_w, vh)
-            vol_color = QColor("#9C9C9C") if is_later else (QColor("#757575") if c >= o else QColor("#242424"))
+            vol_color = (
+                QColor(pal["vol_later"])
+                if is_later
+                else (QColor(pal["vol_bull"]) if c >= o else QColor(pal["vol_bear"]))
+            )
             painter.fillRect(v_box, vol_color)
 
-        # Horizontal Reference Lines (with right-margin label collision avoidance)
+        # Horizontal Reference Lines with chamfered right-margin tags & collision avoidance
         drawn_labels: list[float] = []
+        tag_font = mono_font(10, weight=QFont.Weight.Bold)
+        painter.setFont(tag_font)
 
-        def _draw_level(label: str, price_val: float, style: Qt.PenStyle, color_hex: str, width: float = 1.4) -> None:
+        def _draw_level(label: str, price_val: float, style: Qt.PenStyle, role_or_hex: str, width: float = 1.4) -> None:
             if not math.isfinite(price_val):
                 return
             ly = y_price(price_val)
             if ly < price_rect.top() - 4 or ly > price_rect.bottom() + 4:
                 return
-            pen = QPen(QColor(color_hex), width, style)
+            line_c, is_high = self._resolve_level_colors(pal, role_or_hex)
+            pen = QPen(line_c, width, style)
             painter.setPen(pen)
             painter.drawLine(QPointF(price_rect.left(), ly), QPointF(price_rect.right(), ly))
 
-            # Non-colliding label tag in right margin
             label_y = ly
             for prev_y in drawn_labels:
-                if abs(label_y - prev_y) < 15:
-                    label_y = prev_y + 15
+                if abs(label_y - prev_y) < 16:
+                    label_y = prev_y + 16
             drawn_labels.append(label_y)
-            tag_rect = QRectF(price_rect.right() + 4, label_y - 8, right_m - 6, 16)
-            painter.fillRect(tag_rect, QColor("#1A1A1A") if color_hex == "#111111" else QColor("#555555"))
-            painter.setPen(QColor("#F4F4F4"))
-            painter.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, f"{label} {price_val:.{self._price_dp}f}")
+
+            tag_x0 = price_rect.right() + 5.0
+            tag_x1 = price_rect.right() + right_m - 4.0
+            tag_h = 16.0
+            tag_y0 = label_y - tag_h * 0.5
+            tip = 5.0
+            tag_poly = QPolygonF(
+                [
+                    QPointF(tag_x0, label_y),
+                    QPointF(tag_x0 + tip, tag_y0),
+                    QPointF(tag_x1 - 3.0, tag_y0),
+                    QPointF(tag_x1, tag_y0 + 3.0),
+                    QPointF(tag_x1, tag_y0 + tag_h - 3.0),
+                    QPointF(tag_x1 - 3.0, tag_y0 + tag_h),
+                    QPointF(tag_x0 + tip, tag_y0 + tag_h),
+                ]
+            )
+            tag_bg = QColor(pal["tag_hi_bg"] if is_high else pal["tag_lo_bg"])
+            tag_fg = QColor(pal["tag_hi_fg"] if is_high else pal["tag_lo_fg"])
+            painter.setPen(QPen(line_c, 1.0))
+            painter.setBrush(tag_bg)
+            painter.drawPolygon(tag_poly)
+
+            painter.setPen(tag_fg)
+            text_rect = QRectF(tag_x0 + tip + 1.0, tag_y0, max(10.0, tag_x1 - tag_x0 - tip - 3.0), tag_h)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, f"{label.upper()} {price_val:.{self._price_dp}f}")
 
         for title, val, style, hex_c in self._active_levels:
             _draw_level(title, val, style, hex_c, 1.4)
 
         if self._show_shadow:
             for title, val, hex_c in self._shadow_levels:
-                _draw_level(f"{title} (Shadow)", val, Qt.PenStyle.DashDotDotLine, hex_c, 1.1)
+                _draw_level(f"{title} SHD", val, Qt.PenStyle.DashDotDotLine, hex_c, 1.1)
 
+        painter.setFont(grid_font)
         # Cutoff vertical marker if outcome review bars are present
         if self._cutoff_session:
             for idx, bar in enumerate(vis):
                 if str(bar[0]) > self._cutoff_session:
                     cut_x = float(price_rect.left() + idx * slot_w)
-                    painter.setPen(QPen(QColor("#222222"), 1.2, Qt.PenStyle.DashLine))
+                    painter.setPen(QPen(QColor(pal["cutoff"]), 1.2, Qt.PenStyle.DashLine))
                     painter.drawLine(QPointF(cut_x, price_rect.top()), QPointF(cut_x, vol_rect.bottom()))
                     painter.drawText(
-                        QRectF(cut_x + 4, price_rect.top() + 2, 110, 14),
+                        QRectF(cut_x + 4, price_rect.top() + 2, 120, 14),
                         Qt.AlignmentFlag.AlignLeft,
                         "Later outcome bars",
                     )
@@ -366,13 +542,31 @@ class _PlotCanvas(QWidget):
             lbl = str(vis[idx][0])
             align = Qt.AlignmentFlag.AlignLeft if idx == 0 else (Qt.AlignmentFlag.AlignRight if idx == n - 1 else Qt.AlignmentFlag.AlignCenter)
             tx = cx - 40 if align == Qt.AlignmentFlag.AlignCenter else (price_rect.left() if idx == 0 else cx - 76)
-            painter.drawText(QRectF(tx, vol_rect.bottom() + 4, 80, 16), align, lbl)
+            painter.drawText(QRectF(tx, vol_rect.bottom() + 6, 80, 16), align, lbl)
 
-        # Crosshair cursor
+        # Animated Crosshair & Circular Target-Lock Reticle
         if self._cursor_idx is not None and 0 <= self._cursor_idx < n:
-            cx = float(price_rect.left() + (self._cursor_idx + 0.5) * slot_w)
-            painter.setPen(QPen(QColor("#111111"), 1, Qt.PenStyle.DotLine))
+            cur_pos = self._anim_idx if self._anim_idx is not None else float(self._cursor_idx)
+            cur_pos = max(0.0, min(float(n - 1), cur_pos))
+            cx = float(price_rect.left() + (cur_pos + 0.5) * slot_w)
+            bar_ref = vis[self._cursor_idx]
+            cy = max(price_rect.top() + 6.0, min(price_rect.bottom() - 6.0, y_price(float(bar_ref[4]))))
+
+            cross_pen = QPen(QColor(pal["crosshair"]), 1.0, Qt.PenStyle.DotLine)
+            painter.setPen(cross_pen)
             painter.drawLine(QPointF(cx, price_rect.top()), QPointF(cx, vol_rect.bottom()))
+            painter.drawLine(QPointF(price_rect.left(), cy), QPointF(price_rect.right(), cy))
+
+            reticle_r = 10.0
+            painter.setPen(QPen(QColor(pal["reticle"]), 1.3))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), reticle_r, reticle_r)
+            tick_out = reticle_r + 3.0
+            tick_in = reticle_r - 3.0
+            painter.drawLine(QPointF(cx - tick_out, cy), QPointF(cx - tick_in, cy))
+            painter.drawLine(QPointF(cx + tick_in, cy), QPointF(cx + tick_out, cy))
+            painter.drawLine(QPointF(cx, cy - tick_out), QPointF(cx, cy - tick_in))
+            painter.drawLine(QPointF(cx, cy + tick_in), QPointF(cx, cy + tick_out))
 
         if n < 5:
             painter.setPen(secondary)
@@ -394,7 +588,7 @@ class _PlotCanvas(QWidget):
         vis = self.visible_bars()
         if not vis:
             return
-        left_m, right_m = 14, 96
+        left_m, right_m = 12, 104
         plot_w = max(80, self.width() - left_m - right_m)
         if self._drag_start_x is not None:
             dx = event.position().x() - self._drag_start_x
@@ -410,7 +604,7 @@ class _PlotCanvas(QWidget):
             idx = int((rel_x / plot_w) * len(vis))
             idx = max(0, min(len(vis) - 1, idx))
             if idx != self._cursor_idx:
-                self._cursor_idx = idx
+                self._set_cursor_index(idx, animate=True)
                 self._update_a11y_description()
                 self.cursorChanged.emit(idx)
                 self.update()
@@ -445,32 +639,44 @@ class _PlotCanvas(QWidget):
             return
         cur = len(vis) - 1 if self._cursor_idx is None else self._cursor_idx
         if event.key() == Qt.Key.Key_Left:
-            self._cursor_idx = max(0, cur - 1)
+            nxt = max(0, cur - 1)
         elif event.key() == Qt.Key.Key_Right:
-            self._cursor_idx = min(len(vis) - 1, cur + 1)
+            nxt = min(len(vis) - 1, cur + 1)
         elif event.key() == Qt.Key.Key_Home:
-            self._cursor_idx = 0
+            nxt = 0
         elif event.key() == Qt.Key.Key_End:
-            self._cursor_idx = len(vis) - 1
+            nxt = len(vis) - 1
         elif event.key() == Qt.Key.Key_Escape:
             self.clear_cursor()
             return
         else:
             super().keyPressEvent(event)
             return
+        self._set_cursor_index(nxt, animate=True)
         self._update_a11y_description()
-        self.cursorChanged.emit(self._cursor_idx)
+        self.cursorChanged.emit(nxt)
         self.update()
 
 
 class PriceChartWidget(QFrame):
-    """Complete interactive chart instrument: toolbar, pale canvas, readout, PNG export, accessible table."""
+    """Complete interactive chart instrument: toolbar, tactical/paper canvas, readout, PNG export, table."""
 
     statusMessage = Signal(str)
 
-    def __init__(self, *, default_bars: int = 60, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        default_bars: int = 60,
+        chart_theme: str = "tactical_dark",
+        reduced_motion: bool = False,
+        embedded: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setProperty("card", True)
+        if not embedded:
+            self.setProperty("card", True)
+        else:
+            self.setFrameShape(QFrame.Shape.NoFrame)
         self._symbol = ""
         self._session_meta = ""
         self._policy = ""
@@ -484,15 +690,21 @@ class PriceChartWidget(QFrame):
         self._bars_window = default_bars
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(6 if embedded else 14, 4 if embedded else 12, 6 if embedded else 14, 6 if embedded else 12)
+        root.setSpacing(6)
 
-        # Toolbar (two compact rows so controls never truncate in narrow splitters)
+        # Toolbar Row 1
         top_row1 = QHBoxLayout()
         top_row1.setSpacing(8)
         self.header_label = QLabel("Select a candidate to inspect price history")
         self.header_label.setProperty("role", "sectionTitle")
+        self.header_label.setWordWrap(True)
+        self.header_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         top_row1.addWidget(self.header_label, 1)
+
+        self.sources_badge = SourceBadge("", variant="muted")
+        self.sources_badge.setVisible(False)
+        top_row1.addWidget(self.sources_badge)
 
         self.shadow_toggle = QCheckBox("Shadow plan")
         self.shadow_toggle.setToolTip("Show experimental adaptive target/stop alongside active levels")
@@ -506,14 +718,16 @@ class PriceChartWidget(QFrame):
         top_row1.addWidget(self.later_bars_toggle)
         root.addLayout(top_row1)
 
+        # Toolbar Row 2
         top_row2 = QHBoxLayout()
-        top_row2.setSpacing(6)
+        top_row2.setSpacing(5)
         self._range_btns: dict[int, QPushButton] = {}
+        btn_style = "padding: 2px 8px; min-height: 24px; font-size: 12px;"
         for bars_n in (20, 60, 120):
             btn = QPushButton(f"{bars_n}D")
             btn.setCheckable(True)
             btn.setChecked(bars_n == self._bars_window)
-            btn.setStyleSheet("padding: 3px 10px; min-height: 26px;")
+            btn.setStyleSheet(btn_style)
             btn.clicked.connect(lambda _=False, n=bars_n: self._on_range_clicked(n))
             top_row2.addWidget(btn)
             self._range_btns[bars_n] = btn
@@ -522,29 +736,35 @@ class PriceChartWidget(QFrame):
 
         self.table_toggle = QPushButton("Table")
         self.table_toggle.setCheckable(True)
-        self.table_toggle.setStyleSheet("padding: 3px 10px; min-height: 26px;")
+        self.table_toggle.setStyleSheet(btn_style)
         self.table_toggle.toggled.connect(self._toggle_table)
         top_row2.addWidget(self.table_toggle)
 
         self.reset_btn = QPushButton("Reset")
-        self.reset_btn.setStyleSheet("padding: 3px 10px; min-height: 26px;")
+        self.reset_btn.setStyleSheet(btn_style)
         self.reset_btn.clicked.connect(self._on_reset_view)
         top_row2.addWidget(self.reset_btn)
 
         self.export_btn = QPushButton("PNG")
         self.export_btn.setIcon(nav_icon("export", COLORS["text_secondary"]))
         self.export_btn.setIconSize(nav_icon_size())
-        self.export_btn.setStyleSheet("padding: 3px 10px; min-height: 26px;")
+        self.export_btn.setStyleSheet(btn_style)
         self.export_btn.clicked.connect(self._export_png)
         top_row2.addWidget(self.export_btn)
         root.addLayout(top_row2)
 
         self.readout_label = QLabel("Hover or use Left/Right keys on the chart to inspect OHLCV values.")
         self.readout_label.setProperty("mono", True)
+        self.readout_label.setWordWrap(True)
+        self.readout_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.readout_label.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 12px;")
         root.addWidget(self.readout_label)
 
-        self.canvas = _PlotCanvas(self)
+        self.canvas = _PlotCanvas(
+            chart_theme=chart_theme,
+            reduced_motion=reduced_motion,
+            parent=self,
+        )
         self.canvas.cursorChanged.connect(self._refresh_readout)
         root.addWidget(self.canvas, 1)
 
@@ -559,6 +779,15 @@ class PriceChartWidget(QFrame):
 
         self._active_levels: list[tuple[str, float, Qt.PenStyle, str]] = []
         self._shadow_levels: list[tuple[str, float, str]] = []
+
+    def chart_theme(self) -> str:
+        return self.canvas.chart_theme()
+
+    def set_chart_theme(self, theme: str) -> None:
+        self.canvas.set_chart_theme(theme)
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self.canvas.set_reduced_motion(enabled)
 
     def set_chart_context(
         self,
@@ -594,11 +823,11 @@ class PriceChartWidget(QFrame):
 
         active: list[tuple[str, float, Qt.PenStyle, str]] = []
         if latest_close is not None and not isinstance(latest_close, bool) and math.isfinite(float(latest_close)):
-            active.append(("Close", float(latest_close), Qt.PenStyle.DotLine, "#555555"))
+            active.append(("Entry", float(latest_close), Qt.PenStyle.DotLine, "close"))
         if target is not None and not isinstance(target, bool) and math.isfinite(float(target)):
-            active.append(("Target", float(target), Qt.PenStyle.DashLine, "#111111"))
+            active.append(("Target", float(target), Qt.PenStyle.DashLine, "target"))
         if stop_loss is not None and not isinstance(stop_loss, bool) and math.isfinite(float(stop_loss)):
-            active.append(("Stop", float(stop_loss), Qt.PenStyle.DashDotLine, "#2D2D2D"))
+            active.append(("Stop", float(stop_loss), Qt.PenStyle.DashDotLine, "stop"))
         self._active_levels = active
 
         shadows: list[tuple[str, float, str]] = []
@@ -608,9 +837,9 @@ class PriceChartWidget(QFrame):
                 st = nd.get("target")
                 ss = nd.get("stop_loss")
                 if isinstance(st, (int, float)) and not isinstance(st, bool) and math.isfinite(float(st)):
-                    shadows.append(("Target", float(st), "#6B6B6B"))
+                    shadows.append(("Target", float(st), "shadow"))
                 if isinstance(ss, (int, float)) and not isinstance(ss, bool) and math.isfinite(float(ss)):
-                    shadows.append(("Stop", float(ss), "#6B6B6B"))
+                    shadows.append(("Stop", float(ss), "shadow"))
         self._shadow_levels = shadows
         self.shadow_toggle.setEnabled(bool(shadows))
 
@@ -691,6 +920,7 @@ class PriceChartWidget(QFrame):
     def _refresh_readout(self, _idx: int) -> None:
         bar = self.canvas.current_bar()
         if not bar:
+            self.sources_badge.setVisible(False)
             if self._cutoff_missing and not self.later_bars_toggle.isChecked():
                 self.readout_label.setText(f"{self._symbol or 'Chart'}: decision-time cutoff unavailable.")
             else:
@@ -703,8 +933,21 @@ class PriceChartWidget(QFrame):
             raw_src = bar[6]
             if isinstance(raw_src, int) and not isinstance(raw_src, bool):
                 src_note = f"  [{raw_src} agreeing source{'s' if raw_src != 1 else ''}]"
+                badge_txt = f"{raw_src} AGREEING SOURCE{'S' if raw_src != 1 else ''}"
+                self.sources_badge.set_badge(badge_txt, variant="silver" if raw_src >= 2 else "neutral")
+                self.sources_badge.setVisible(True)
             elif isinstance(raw_src, list) and raw_src:
                 src_note = f"  [{', '.join(str(s) for s in raw_src)}]"
+                self.sources_badge.set_badge(
+                    f"{len(raw_src)} SOURCE{'S' if len(raw_src) != 1 else ''}",
+                    variant="silver" if len(raw_src) >= 2 else "neutral",
+                )
+                self.sources_badge.setVisible(True)
+            else:
+                self.sources_badge.setVisible(False)
+        else:
+            self.sources_badge.setVisible(False)
+
         later_note = ""
         if self._cutoff_session and str(bar[0]) > self._cutoff_session:
             later_note = "  [Later outcome bar]"

@@ -280,7 +280,20 @@ def test_real_engine_projection_through_desktop_pages(qt_app, authorized_env, tm
     ctrl.workspaceLoaded.emit(loaded)
     qt_app.processEvents()
 
-    # 1. Candidates & Currency & Missing Levels & Chart Source Agreement
+    # 1. Overview FUI HUD (001_MARKET_REGIME, A1-A5 shortlist cards, Launch Bay, click-to-candidates)
+    overview = win._pages["overview"]
+    assert overview._kpi_universe.value_lbl.text() == "2"
+    assert overview.coverage_gauge.value() > 0.0
+    assert len(overview._shortlist_cards) == 1
+    overview._shortlist_cards[0].clicked.emit("COMI")
+    qt_app.processEvents()
+    assert win.stack.currentWidget() is win._pages["candidates"]
+    assert win._pages["candidates"]._selected_symbol == "COMI"
+    overview.launch_bay_btn.click()
+    qt_app.processEvents()
+    assert win.stack.currentWidget() is win._pages["operations"]
+
+    # 2. Candidates & Currency & Missing Levels & Chart Source Agreement & HUD Inspector
     cand = win._pages["candidates"]
     cand._set_bucket("all")
     qt_app.processEvents()
@@ -296,10 +309,22 @@ def test_real_engine_projection_through_desktop_pages(qt_app, authorized_env, tm
     cand.select_symbol("COMI")
     qt_app.processEvents()
     assert "106.00 EGP" in cand.detail._kv["target"].text()
+    assert cand.detail.score_gauge.value() > 0.0
+    assert len(cand.detail.terrain_mesh.terrain_profile()) > 0
     cand._set_horizon("swing")
     qt_app.processEvents()
     assert "115.00 EGP" in cand.detail._kv["target"].text()
     assert "93.00 EGP" in cand.detail._kv["stop"].text()
+
+    # Live chart theme propagation across Candidates and History
+    settings.chart_theme = "paper_light"
+    win._apply_live_settings(settings)
+    assert cand.chart.chart_theme() == "paper_light"
+    assert win._pages["history"].chart.chart_theme() == "paper_light"
+    settings.chart_theme = "tactical_dark"
+    win._apply_live_settings(settings)
+    assert cand.chart.chart_theme() == "tactical_dark"
+    assert win._pages["history"].chart.chart_theme() == "tactical_dark"
 
     # 2. History: same symbol COMI across two sessions, numeric 0.0 preserved, decision-time cutoff enforced
     hist = win._pages["history"]

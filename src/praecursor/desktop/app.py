@@ -132,6 +132,8 @@ def main(
         window.show()
         if os.environ.get("PRAECURSOR_SKIP_INITIAL_FETCH") != "1":
             QTimer.singleShot(80, controller.refresh_all)
+            if settings.check_updates_on_launch:
+                QTimer.singleShot(1500, controller.check_for_updates)
     except Exception as exc:
         log.exception("Desktop startup failed")
         QMessageBox.critical(

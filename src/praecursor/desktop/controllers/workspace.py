@@ -10,6 +10,8 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from praecursor.desktop.services.news import NewsDataService
 from praecursor.desktop.services.operations import OperationsService
+from praecursor.desktop.services.settings import redact_secrets
+from praecursor.desktop.services.updates import OFFLINE_STATUS_TEXT, ReleaseUpdateService
 from praecursor.desktop.services.workspace import WorkspaceDataService
 
 _LOG = logging.getLogger("praecursor.desktop.controller")
@@ -43,6 +45,7 @@ class WorkspaceController(QObject):
     workspaceLoaded = Signal(dict)
     newsLoaded = Signal(dict)
     operationsLoaded = Signal(dict)
+    updatesChecked = Signal(dict)
     refreshStateChanged = Signal(bool, str)
     refreshError = Signal(str, str)
 
@@ -52,19 +55,22 @@ class WorkspaceController(QObject):
         news_service: NewsDataService | None = None,
         operations_service: OperationsService | None = None,
         parent: QObject | None = None,
+        *,
+        update_service: ReleaseUpdateService | None = None,
     ) -> None:
         super().__init__(parent)
         self.workspace_service = workspace_service or WorkspaceDataService()
         self.news_service = news_service or NewsDataService()
         self.operations_service = operations_service or OperationsService()
+        self.update_service = update_service or ReleaseUpdateService()
 
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(3)
         self._closing = False
         self._minimized = False
-        self._latest_id = {"workspace": 0, "news": 0, "operations": 0}
-        self._in_flight = {"workspace": False, "news": False, "operations": False}
-        self._queued_force = {"workspace": False, "news": False, "operations": False}
+        self._latest_id = {"workspace": 0, "news": 0, "operations": 0, "updates": 0}
+        self._in_flight = {"workspace": False, "news": False, "operations": False, "updates": False}
+        self._queued_force = {"workspace": False, "news": False, "operations": False, "updates": False}
 
         self._auto_timer = QTimer(self)
         self._auto_timer.timeout.connect(self._on_auto_refresh)
@@ -115,7 +121,12 @@ class WorkspaceController(QObject):
     def refresh_operations(self) -> None:
         self._start_task("operations", True, self.operations_service.fetch_runs)
 
-    def _start_task(self, kind: str, force: bool, fn: Callable[[], Any]) -> None:
+    def check_for_updates(self) -> None:
+        if not self._closing and hasattr(self.update_service, "reset_cancel"):
+            self.update_service.reset_cancel()
+        self._start_task("updates", False, self.update_service.check_for_updates, quiet=True)
+
+    def _start_task(self, kind: str, force: bool, fn: Callable[[], Any], *, quiet: bool = False) -> None:
         if self._closing:
             return
         if self._in_flight[kind]:
@@ -125,7 +136,8 @@ class WorkspaceController(QObject):
         self._in_flight[kind] = True
         self._latest_id[kind] += 1
         req_id = self._latest_id[kind]
-        self.refreshStateChanged.emit(True, f"Refreshing {kind}...")
+        if not quiet:
+            self.refreshStateChanged.emit(True, f"Refreshing {kind}...")
 
         task = _FetchTask(req_id, kind, fn)
         task.signals.finished.connect(self._handle_finished)
@@ -143,6 +155,8 @@ class WorkspaceController(QObject):
                 self.newsLoaded.emit(payload)
             elif kind == "operations":
                 self.operationsLoaded.emit(payload)
+            elif kind == "updates":
+                self.updatesChecked.emit(payload)
 
         if self._queued_force[kind]:
             self._queued_force[kind] = False
@@ -160,11 +174,25 @@ class WorkspaceController(QObject):
         if self._closing:
             return
         if req_id == self._latest_id[kind]:
-            self.refreshError.emit(kind, error_text)
+            if kind == "updates":
+                self.updatesChecked.emit(
+                    {
+                        "status": "unavailable",
+                        "update_available": False,
+                        "current_version": None,
+                        "latest_tag": None,
+                        "release_url": None,
+                        "published_at": None,
+                        "status_text": OFFLINE_STATUS_TEXT,
+                        "detail": redact_secrets(error_text),
+                    }
+                )
+            else:
+                self.refreshError.emit(kind, error_text)
         self._emit_idle_if_done()
 
     def _emit_idle_if_done(self) -> None:
-        if not any(self._in_flight.values()):
+        if not any(self._in_flight[k] for k in ("workspace", "news", "operations")):
             self.refreshStateChanged.emit(False, "Ready")
 
     def clear_caches(self) -> None:
@@ -179,4 +207,6 @@ class WorkspaceController(QObject):
         self._auto_timer.stop()
         if hasattr(self.workspace_service, "cancel"):
             self.workspace_service.cancel()
+        if hasattr(self.update_service, "cancel"):
+            self.update_service.cancel()
         self._pool.waitForDone(timeout_ms)

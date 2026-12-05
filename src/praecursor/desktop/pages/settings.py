@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from praecursor.desktop import APP_NAME, app_version
+from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
 from praecursor.desktop.services.settings import (
     DesktopSettings,
     app_data_dir,
@@ -34,6 +35,8 @@ from praecursor.desktop.services.settings import (
     read_log_tail,
     redact_secrets,
 )
+from praecursor.desktop.services.updates import OFFLINE_STATUS_TEXT, validate_release_url
+from praecursor.desktop.theme import COLORS
 from praecursor.security.access_gate import get_short_node_id
 
 
@@ -42,12 +45,14 @@ class SettingsPage(QWidget):
 
     settingsApplied = Signal(object)
     clearCacheRequested = Signal()
+    checkUpdatesRequested = Signal()
     statusMessage = Signal(str)
 
     def __init__(self, settings: DesktopSettings, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._settings = settings
         self._snapshot: dict[str, Any] | None = None
+        self._release_url: str | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -228,11 +233,84 @@ class SettingsPage(QWidget):
         about_body.setWordWrap(True)
         about_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         a_l.addWidget(about_body)
+
+        self.check_updates_launch_check = QCheckBox("Check GitHub Releases on launch (read-only)")
+        self.check_updates_launch_check.setChecked(settings.check_updates_on_launch)
+        self.check_updates_launch_check.setAccessibleName("Check GitHub Releases on launch")
+        self.check_updates_launch_check.toggled.connect(lambda _c: self._emit_settings())
+        a_l.addWidget(self.check_updates_launch_check)
+
+        update_row = QHBoxLayout()
+        update_row.setSpacing(8)
+        self.check_updates_btn = QPushButton("Check for Updates")
+        self.check_updates_btn.setAccessibleName("Check for desktop updates")
+        self.check_updates_btn.clicked.connect(self.checkUpdatesRequested.emit)
+        update_row.addWidget(self.check_updates_btn)
+
+        self.open_release_btn = QPushButton("Open GitHub Release")
+        self.open_release_btn.setIcon(nav_icon("external", COLORS["text_secondary"]))
+        self.open_release_btn.setIconSize(nav_icon_size())
+        self.open_release_btn.setAccessibleName("Open GitHub Release page")
+        self.open_release_btn.clicked.connect(self._open_release_url)
+        self.open_release_btn.hide()
+        update_row.addWidget(self.open_release_btn)
+        update_row.addStretch(1)
+        a_l.addLayout(update_row)
+
+        self.update_status_label = QLabel(
+            f"Current version: v{app_version()} · Manual check only unless enabled above."
+        )
+        self.update_status_label.setProperty("role", "secondary")
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.update_status_label.setAccessibleName("Desktop update status")
+        a_l.addWidget(self.update_status_label)
+
         root.addWidget(about_card)
         root.addStretch(1)
 
     def update_snapshot(self, snapshot: dict[str, Any] | None) -> None:
         self._snapshot = snapshot
+
+    def set_update_checking(self, checking: bool) -> None:
+        self.check_updates_btn.setEnabled(not checking)
+        self.check_updates_btn.setText("Checking..." if checking else "Check for Updates")
+        if checking:
+            self.update_status_label.setText("Checking GitHub Releases...")
+
+    def update_release_status(self, result: dict[str, Any]) -> None:
+        self.check_updates_btn.setEnabled(True)
+        self.check_updates_btn.setText("Check for Updates")
+        safe_url = validate_release_url(result.get("release_url"))
+        self._release_url = safe_url
+
+        status = result.get("status")
+        if status == "update_available" and safe_url:
+            latest_tag = str(result.get("latest_tag") or "").strip()
+            installed = str(result.get("current_version") or app_version()).strip()
+            self.update_status_label.setText(
+                f"Update available: {latest_tag} (installed v{installed}). Manual download on GitHub."
+            )
+            self.open_release_btn.setText(f"Open {latest_tag} Release")
+            self.open_release_btn.show()
+        elif status == "up_to_date":
+            self.update_status_label.setText(
+                str(result.get("status_text") or f"Up to date (v{app_version()})")
+            )
+            if safe_url:
+                self.open_release_btn.setText("View Latest Release")
+                self.open_release_btn.show()
+            else:
+                self.open_release_btn.hide()
+        else:
+            self._release_url = None
+            self.update_status_label.setText(OFFLINE_STATUS_TEXT)
+            self.open_release_btn.hide()
+
+    def _open_release_url(self) -> None:
+        valid = validate_release_url(self._release_url)
+        if valid:
+            QDesktopServices.openUrl(QUrl(valid))
 
     def _emit_settings(self) -> None:
         self._settings.density = self.density_combo.currentText()
@@ -240,6 +318,7 @@ class SettingsPage(QWidget):
         self._settings.text_scale = self._scales[idx_s][1]
         self._settings.touch_friendly = self.touch_check.isChecked()
         self._settings.show_shadow_plans_default = self.shadow_default_check.isChecked()
+        self._settings.check_updates_on_launch = self.check_updates_launch_check.isChecked()
         idx_r = max(0, self.refresh_combo.currentIndex())
         self._settings.auto_refresh_minutes = self._intervals[idx_r][1]
         self._settings.desktop_notifications = self.notif_enabled.isChecked()

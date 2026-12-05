@@ -10,6 +10,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtCore import QRect
 
 from praecursor.desktop.controllers.workspace import WorkspaceController
+from praecursor.desktop.main_window import MainWindow
 from praecursor.desktop.services.news import classify_summary_origin, contains_arabic, safe_external_url
 from praecursor.desktop.services.operations import OperationsService
 from praecursor.desktop.services.settings import (
@@ -21,6 +22,12 @@ from praecursor.desktop.services.settings import (
     redact_secrets,
     save_settings,
     settings_file_path,
+)
+from praecursor.desktop.services.updates import (
+    OFFLINE_STATUS_TEXT,
+    ReleaseUpdateService,
+    parse_stable_semver,
+    validate_release_url,
 )
 from praecursor.desktop.widgets.access_dialog import AccessGateDialog, check_desktop_access
 from praecursor.security import access_gate
@@ -139,3 +146,225 @@ def test_news_safety_rtl_and_operations_offline(isolated_env):
 
     ops = OperationsService().read_cached_only()
     assert len(ops["rows"]) == 7
+
+
+def test_release_update_service_semver_url_and_offline_resilience(monkeypatch):
+    import json
+    from urllib.error import URLError
+
+    assert parse_stable_semver("v0.7.0") == (0, 7, 0)
+    assert parse_stable_semver("0.6.0") == (0, 6, 0)
+    assert parse_stable_semver("db-latest") is None
+    assert parse_stable_semver("models-latest") is None
+    assert parse_stable_semver("v0.7.0-rc1") is None
+    assert parse_stable_semver("") is None
+
+    valid_url = "https://github.com/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.7.0"
+    assert validate_release_url(valid_url) == valid_url
+    for bad_url in (
+        None,
+        "",
+        "http://github.com/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.7.0",
+        "https://evil.example/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.7.0",
+        "https://github.com/otheruser/Praecursor-EGX/releases/tag/v0.7.0",
+        "https://github.com/ahmedwalidd09/Praecursor-EGX/releases/../evil",
+        "https://user:pass@github.com/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.7.0",
+        "javascript:alert(1)",
+        "file:///C:/Windows/win.ini",
+    ):
+        assert validate_release_url(bad_url) is None
+
+    class _FakeResp:
+        def __init__(self, raw: bytes) -> None:
+            self._raw = raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit: int = -1) -> bytes:
+            return self._raw[:limit] if limit >= 0 else self._raw
+
+    def _stub_response(payload: object | bytes):
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+        monkeypatch.setattr(
+            "praecursor.desktop.services.updates._open_request",
+            lambda req, timeout: _FakeResp(raw),
+        )
+
+    svc = ReleaseUpdateService(timeout=5.0, max_bytes=4096, current_version_fn=lambda: "0.6.0")
+
+    # Newer stable version detected
+    _stub_response({"tag_name": "v0.7.0", "html_url": valid_url, "draft": False, "prerelease": False})
+    newer = svc.check_for_updates()
+    assert newer["status"] == "update_available"
+    assert newer["update_available"] is True
+    assert newer["latest_tag"] == "v0.7.0"
+    assert newer["release_url"] == valid_url
+
+    # Up-to-date when equal or older
+    _stub_response(
+        {
+            "tag_name": "v0.6.0",
+            "html_url": "https://github.com/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.6.0",
+        }
+    )
+    same = svc.check_for_updates()
+    assert same["status"] == "up_to_date"
+    assert same["update_available"] is False
+
+    # Malformed / non-semver / prerelease tags rejected gracefully
+    for bad_tag in ("db-latest", "models-latest", "v0.7.0-beta.1", "not-a-version"):
+        _stub_response({"tag_name": bad_tag, "html_url": valid_url})
+        res = svc.check_for_updates()
+        assert res["status"] == "unavailable"
+        assert res["update_available"] is False
+        assert res["status_text"] == OFFLINE_STATUS_TEXT
+
+    # Draft / prerelease flag rejected
+    _stub_response({"tag_name": "v0.7.0", "html_url": valid_url, "prerelease": True})
+    assert svc.check_for_updates()["status"] == "unavailable"
+
+    # Untrusted release URL rejected even if tag is newer
+    _stub_response({"tag_name": "v0.7.0", "html_url": "https://evil.example/v0.7.0"})
+    untrusted = svc.check_for_updates()
+    assert untrusted["status"] == "unavailable"
+    assert untrusted["update_available"] is False
+    assert untrusted["release_url"] is None
+
+    # Oversized payload rejected cleanly
+    _stub_response(b"{" + b"x" * 5000)
+    oversized = svc.check_for_updates()
+    assert oversized["status"] == "unavailable"
+    assert oversized["status_text"] == OFFLINE_STATUS_TEXT
+
+    # Offline timeout / URLError resilience without raising
+    def _raise_timeout(req, timeout):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("praecursor.desktop.services.updates._open_request", _raise_timeout)
+    timed_out = svc.check_for_updates()
+    assert timed_out["status"] == "unavailable"
+    assert timed_out["status_text"] == OFFLINE_STATUS_TEXT
+
+    def _raise_url_err(req, timeout):
+        raise URLError("offline")
+
+    monkeypatch.setattr("praecursor.desktop.services.updates._open_request", _raise_url_err)
+    offline = svc.check_for_updates()
+    assert offline["status"] == "unavailable"
+    assert offline["status_text"] == OFFLINE_STATUS_TEXT
+
+
+def test_update_check_ui_banner_dismiss_and_settings_persistence(qt_app, isolated_env):
+    class _FakeUpdateService:
+        def __init__(self, result: dict) -> None:
+            self.result = result
+            self.cancelled = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def reset_cancel(self) -> None:
+            self.cancelled = False
+
+        def check_for_updates(self) -> dict:
+            return dict(self.result)
+
+    class _NoopWorkspaceService:
+        def read_cached_only(self):
+            return None
+
+        def fetch_snapshot(self, force=False):
+            return None
+
+        def clear_cache(self):
+            pass
+
+    class _NoopNewsService:
+        cache_path = isolated_env / "cache" / "news.json"
+
+        def read_cached_only(self):
+            return None
+
+        def fetch_news(self, force=False):
+            return {"status": "ok", "items": []}
+
+        def clear_cache(self):
+            pass
+
+    settings = DesktopSettings()
+    assert settings.check_updates_on_launch is False
+    assert settings.dismissed_release_tag == ""
+
+    fake_updates = _FakeUpdateService(
+        {
+            "status": "update_available",
+            "update_available": True,
+            "current_version": "0.6.0",
+            "latest_tag": "v0.7.0",
+            "release_url": "https://github.com/ahmedwalidd09/Praecursor-EGX/releases/tag/v0.7.0",
+            "status_text": "Update available: v0.7.0 (installed v0.6.0)",
+        }
+    )
+    ctrl = WorkspaceController(
+        _NoopWorkspaceService(),
+        _NoopNewsService(),
+        OperationsService(),
+        update_service=fake_updates,
+    )
+    win = MainWindow(settings, ctrl)
+    try:
+        settings_page = win._pages["settings"]
+        assert win.update_banner.isVisible() is False
+        assert settings_page.check_updates_launch_check.isChecked() is False
+
+        # Opt-in toggle persists
+        settings_page.check_updates_launch_check.setChecked(True)
+        qt_app.processEvents()
+        reloaded, err = load_settings()
+        assert err is None
+        assert reloaded.check_updates_on_launch is True
+
+        # Trigger manual check -> shows banner & Settings release button
+        settings_page.checkUpdatesRequested.emit()
+        ctrl._pool.waitForDone(1500)
+        qt_app.processEvents()
+        assert win.update_banner.isHidden() is False
+        assert "v0.7.0" in win.update_banner_label.text()
+        assert settings_page.open_release_btn.isHidden() is False
+
+        # Dismiss banner -> persists dismissed_release_tag & keeps banner hidden for same tag
+        win.update_banner_dismiss_btn.click()
+        qt_app.processEvents()
+        assert win.update_banner.isHidden() is True
+        reloaded_after, _ = load_settings()
+        assert reloaded_after.dismissed_release_tag == "v0.7.0"
+
+        settings_page.checkUpdatesRequested.emit()
+        ctrl._pool.waitForDone(1500)
+        qt_app.processEvents()
+        assert win.update_banner.isHidden() is True
+
+        # Offline fallback updates status label quietly & keeps banner hidden
+        fake_updates.result = {
+            "status": "unavailable",
+            "update_available": False,
+            "latest_tag": None,
+            "release_url": None,
+            "status_text": OFFLINE_STATUS_TEXT,
+        }
+        settings_page.checkUpdatesRequested.emit()
+        ctrl._pool.waitForDone(1500)
+        qt_app.processEvents()
+        assert settings_page.update_status_label.text() == OFFLINE_STATUS_TEXT
+        assert settings_page.open_release_btn.isHidden() is True
+        assert win.update_banner.isHidden() is True
+    finally:
+        win.close()
+        ctrl.shutdown(timeout_ms=1000)
+        assert fake_updates.cancelled is True
+        win.deleteLater()
+        qt_app.processEvents()

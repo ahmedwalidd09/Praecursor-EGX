@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QResizeEvent, QShortcut
+from PySide6.QtCore import QEvent, QTimer, QUrl, Qt
+from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence, QResizeEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -29,6 +30,7 @@ from praecursor.desktop.services.settings import (
     clamp_window_geometry,
     save_settings,
 )
+from praecursor.desktop.services.updates import validate_release_url
 from praecursor.desktop.theme import COLORS, apply_theme
 from praecursor.desktop.widgets.command_palette import CommandPalette
 from praecursor.desktop.widgets.navigation_rail import NavigationRail
@@ -58,6 +60,8 @@ class MainWindow(QMainWindow):
         self._route_history: list[str] = []
         self._current_route = settings.last_route if settings.last_route in ROUTE_MAP else "overview"
         self._manual_rail_override: bool | None = None
+        self._update_latest_tag: str = ""
+        self._update_release_url: str | None = None
 
         self.setWindowTitle("Praecursor — Market Workspace")
         self.setWindowIcon(app_icon())
@@ -125,6 +129,30 @@ class MainWindow(QMainWindow):
 
         self.session_strip = SessionStrip(self)
         content_layout.addWidget(self.session_strip)
+
+        # Subtle dismissible monochrome banner shown only when a newer stable GitHub Release exists
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName("BannerFrame")
+        update_banner_layout = QHBoxLayout(self.update_banner)
+        update_banner_layout.setContentsMargins(12, 6, 12, 6)
+        update_banner_layout.setSpacing(8)
+        self.update_banner_label = QLabel("")
+        self.update_banner_label.setProperty("role", "secondary")
+        self.update_banner_label.setWordWrap(True)
+        self.update_banner_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.update_banner_open_btn = QPushButton("View Release")
+        self.update_banner_open_btn.setIcon(nav_icon("external", COLORS["text_secondary"]))
+        self.update_banner_open_btn.setIconSize(nav_icon_size())
+        self.update_banner_open_btn.setAccessibleName("Open newer GitHub Release page")
+        self.update_banner_open_btn.clicked.connect(self._open_update_release)
+        self.update_banner_dismiss_btn = QPushButton("Dismiss")
+        self.update_banner_dismiss_btn.setAccessibleName("Dismiss update banner")
+        self.update_banner_dismiss_btn.clicked.connect(self._dismiss_update_banner)
+        update_banner_layout.addWidget(self.update_banner_label, 1)
+        update_banner_layout.addWidget(self.update_banner_open_btn)
+        update_banner_layout.addWidget(self.update_banner_dismiss_btn)
+        self.update_banner.hide()
+        content_layout.addWidget(self.update_banner)
 
         # Non-blocking toast banner for copy/save/recovery notifications
         self.toast_banner = QFrame()
@@ -256,6 +284,7 @@ class MainWindow(QMainWindow):
             page = SettingsPage(self.settings, self)
             page.settingsApplied.connect(self._apply_live_settings)
             page.clearCacheRequested.connect(self._clear_caches)
+            page.checkUpdatesRequested.connect(self._check_for_updates)
             page.statusMessage.connect(self.show_toast)
             return page
         except ImportError:
@@ -265,6 +294,7 @@ class MainWindow(QMainWindow):
         self.controller.workspaceLoaded.connect(self._on_workspace_loaded)
         self.controller.newsLoaded.connect(self._on_news_loaded)
         self.controller.operationsLoaded.connect(self._on_operations_loaded)
+        self.controller.updatesChecked.connect(self._on_updates_checked)
         self.controller.refreshStateChanged.connect(self._on_refresh_state)
         self.controller.refreshError.connect(self._on_refresh_error)
         self.controller.set_auto_refresh_minutes(self.settings.auto_refresh_minutes)
@@ -429,6 +459,53 @@ class MainWindow(QMainWindow):
 
     def _on_refresh_error(self, kind: str, error_text: str) -> None:
         self.show_toast(f"Refresh note ({kind}): {error_text}", duration_ms=6000)
+
+    def _check_for_updates(self) -> None:
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_update_checking"):
+            settings_page.set_update_checking(True)
+        self.controller.check_for_updates()
+
+    def _on_updates_checked(self, result: dict[str, Any]) -> None:
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "update_release_status"):
+            settings_page.update_release_status(result)
+
+        latest_tag = str(result.get("latest_tag") or "").strip()
+        valid_url = validate_release_url(result.get("release_url"))
+        if (
+            result.get("status") == "update_available"
+            and result.get("update_available") is True
+            and latest_tag
+            and valid_url is not None
+            and latest_tag != (self.settings.dismissed_release_tag or "")
+        ):
+            self._update_latest_tag = latest_tag
+            self._update_release_url = valid_url
+            installed = str(result.get("current_version") or "").strip()
+            suffix = f" (installed v{installed})" if installed else ""
+            self.update_banner_label.setText(
+                f"Newer release available: {latest_tag}{suffix}. Open GitHub Releases to download manually."
+            )
+            self.update_banner.show()
+        else:
+            self._update_latest_tag = ""
+            self._update_release_url = None
+            self.update_banner.hide()
+
+    def _open_update_release(self) -> None:
+        valid = validate_release_url(self._update_release_url)
+        if valid:
+            QDesktopServices.openUrl(QUrl(valid))
+
+    def _dismiss_update_banner(self) -> None:
+        if self._update_latest_tag:
+            self.settings.dismissed_release_tag = self._update_latest_tag
+            try:
+                save_settings(self.settings)
+            except Exception as exc:
+                _LOG.warning("Failed to persist dismissed release tag: %s", exc)
+        self.update_banner.hide()
 
     def _apply_live_settings(self, updated: DesktopSettings) -> None:
         self.settings = updated

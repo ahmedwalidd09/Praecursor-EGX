@@ -136,6 +136,8 @@ class DesktopSettings:
     notify_stale_feed: bool = True
     reduced_motion_override: bool | None = None
     show_shadow_plans_default: bool = False
+    check_updates_on_launch: bool = False
+    dismissed_release_tag: str = ""
     window_geometry: dict[str, Any] = field(default_factory=lambda: dict(_DEFAULT_GEOMETRY))
     candidate_splitter_sizes: list[int] = field(default_factory=lambda: [780, 420])
     chart_bars: int = 60
@@ -145,6 +147,8 @@ class DesktopSettings:
             self.density = "standard"
         self.text_scale = max(0.85, min(1.5, float(self.text_scale or 1.0)))
         self.auto_refresh_minutes = max(0, min(120, int(self.auto_refresh_minutes or 0)))
+        self.check_updates_on_launch = bool(self.check_updates_on_launch)
+        self.dismissed_release_tag = str(self.dismissed_release_tag or "").strip()[:32]
         if self.chart_bars not in (20, 60, 120):
             self.chart_bars = 60
         if not isinstance(self.window_geometry, dict):

@@ -417,3 +417,18 @@ def test_vendored_tvdatafeed_and_no_dead_git_dependency():
     root = Path(__file__).resolve().parents[1]
     for name in ("pyproject.toml", "requirements.txt"):
         assert "rongardF/tvdatafeed" not in (root / name).read_text(encoding="utf-8")
+
+
+def test_desktop_checks_publish_release_sets_repo_context():
+    yaml = pytest.importorskip("yaml")
+    root = Path(__file__).resolve().parents[1]
+    wf_path = root / ".github" / "workflows" / "desktop_checks.yml"
+    parsed = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    steps = parsed["jobs"]["publish-windows-release"]["steps"]
+    publish_step = next(s for s in steps if s.get("name") == "Publish tagged Windows release assets")
+    assert publish_step["env"]["GH_REPO"] == "${{ github.repository }}"
+    run_script = str(publish_step["run"])
+    for subcmd in ("gh release view", "gh release upload", "gh release create"):
+        assert f'{subcmd} "$TAG"' in run_script
+        assert '--repo "$GH_REPO"' in run_script

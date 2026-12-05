@@ -202,12 +202,16 @@ jobs:
       - name: Publish tagged Windows release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          ls -lh release-assets
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/*.zip release-assets/SHA256SUMS.txt --clobber
+          find release-assets -maxdepth 3 -ls
+          ZIP_PATH="$(find release-assets -type f -name 'Praecursor-v*-win64.zip' | head -n 1)"
+          SUMS_PATH="$(find release-assets -type f -name 'SHA256SUMS.txt' | head -n 1)"
+          test -f "$ZIP_PATH" && test -f "$SUMS_PATH"
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" "$SUMS_PATH" --repo "$GH_REPO" --clobber
           else
-            gh release create "$TAG" release-assets/*.zip release-assets/SHA256SUMS.txt --title "Praecursor $TAG" --generate-notes
+            gh release create "$TAG" "$ZIP_PATH" "$SUMS_PATH" --repo "$GH_REPO" --title "Praecursor $TAG" --generate-notes
           fi

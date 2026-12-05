@@ -1,7 +1,7 @@
 # Praecursor Native Windows Desktop Application
 
 ## Architecture Overview
-Praecursor Desktop (`Praecursor.exe`, v0.5.0) is a genuine native Windows desktop application built with Python and **PySide6 / Qt 6 Widgets** (`src/praecursor/desktop/`).
+Praecursor Desktop (`Praecursor.exe`, v0.6.0) is a genuine native Windows desktop application built with Python and **PySide6 / Qt 6 Widgets** (`src/praecursor/desktop/`).
 
 - **No browser / Chromium / WebEngine wrapper**: All UI chrome, tables, command palette, access dialog, and OHLCV candlestick+volume financial charts (`QPainter`) render natively.
 - **Monochrome Charcoal & Silver Visual System**: Graphite dark workspace shell paired with a `#E5E5E5` high-contrast pale plot canvas (`src/praecursor/desktop/theme.py`).

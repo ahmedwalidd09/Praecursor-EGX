@@ -5,8 +5,19 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import QEvent, QTimer, QUrl, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence, QResizeEvent, QShortcut
+from PySide6.QtCore import QEvent, QRectF, QSize, QTimer, QUrl, Qt
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QResizeEvent,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -31,13 +42,95 @@ from praecursor.desktop.services.settings import (
     save_settings,
 )
 from praecursor.desktop.services.updates import validate_release_url
-from praecursor.desktop.theme import COLORS, apply_theme
+from praecursor.desktop.theme import COLORS, apply_theme, heading_font, mono_font
 from praecursor.desktop.widgets.command_palette import CommandPalette
+from praecursor.desktop.widgets.fui_primitives import draw_hazard_stripes
 from praecursor.desktop.widgets.navigation_rail import NavigationRail
 from praecursor.desktop.widgets.session_strip import SessionStrip
 from praecursor.desktop.widgets.state_panel import StatePanel
 
 _LOG = logging.getLogger("praecursor.desktop.window")
+
+_ROUTE_TELEMETRY_CODES: dict[str, str] = {
+    "overview": "01_OVERVIEW",
+    "candidates": "02_CANDIDATES",
+    "history": "03_HISTORY",
+    "research": "04_RESEARCH",
+    "news": "05_NEWS",
+    "operations": "06_OPERATIONS",
+    "settings": "07_CONFIG",
+}
+
+
+class _ArmLaunchButton(QPushButton):
+    """Top-right tactical ARM / LAUNCH SCAN trigger framed by diagonal hazard stripes."""
+
+    def __init__(self, label: str = "ARM / LAUNCH SCAN", parent: QWidget | None = None) -> None:
+        super().__init__(label, parent)
+        self._label = label
+        self._live_active = False
+        self._hovered = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setMinimumSize(188, 36)
+        self.setFixedHeight(36)
+
+    def sizeHint(self) -> QSize:
+        return QSize(196, 36)
+
+    def set_live_state(self, active: bool, label: str | None = None) -> None:
+        self._live_active = bool(active)
+        if label is not None:
+            self._label = str(label)
+        elif self._live_active:
+            self._label = "SCAN // LIVE"
+        else:
+            self._label = "ARM / LAUNCH SCAN"
+        self.setText(self._label)
+        self.update()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if rect.width() <= 24 or rect.height() <= 12:
+            return
+
+        draw_hazard_stripes(painter, rect, stripe_width=6.0, gap_width=6.0)
+
+        inner = rect.adjusted(12.0, 4.0, -12.0, -4.0)
+        if self._live_active:
+            bg = QColor(COLORS["silver_hover"] if self._hovered else COLORS["silver"])
+            fg = QColor(COLORS["on_silver"])
+            border = QColor(COLORS["silver_hover"])
+        else:
+            bg = QColor(COLORS["surface_hover"] if self._hovered else COLORS["surface"])
+            fg = QColor(COLORS["text_primary"])
+            border = QColor(COLORS["border_active"] if self._hovered else COLORS["border_bright"])
+
+        painter.fillRect(inner, bg)
+        painter.setPen(QPen(border, 1.2))
+        painter.drawRect(inner)
+
+        painter.setPen(fg)
+        painter.setFont(heading_font(12, weight=QFont.Weight.Bold))
+        painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, self._label.upper())
+
+        outer_border = QColor(COLORS["focus_ring"] if self.hasFocus() else COLORS["border_bright"])
+        painter.setPen(QPen(outer_border, 2.0 if self.hasFocus() else 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(rect)
 
 
 class MainWindow(QMainWindow):
@@ -89,35 +182,53 @@ class MainWindow(QMainWindow):
 
         content_host = QWidget()
         content_layout = QVBoxLayout(content_host)
-        content_layout.setContentsMargins(20, 16, 20, 14)
-        content_layout.setSpacing(12)
+        content_layout.setContentsMargins(16, 12, 16, 12)
+        content_layout.setSpacing(10)
         root_layout.addWidget(content_host, 1)
 
-        # Workspace Header
-        header_row = QHBoxLayout()
-        header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(12)
+        # Top Tactical Telemetry Header Bar
+        header_bar = QFrame()
+        header_bar.setObjectName("topTelemetryHeader")
+        header_bar.setStyleSheet(
+            f"#topTelemetryHeader {{ background-color: {COLORS['surface']}; "
+            f"border: 1px solid {COLORS['divider']}; border-bottom: 1px solid {COLORS['control_border']}; }}"
+        )
+        header_row = QHBoxLayout(header_bar)
+        header_row.setContentsMargins(12, 8, 12, 8)
+        header_row.setSpacing(10)
 
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
+
+        title_top = QHBoxLayout()
+        title_top.setContentsMargins(0, 0, 0, 0)
+        title_top.setSpacing(8)
+        self.route_code_label = QLabel("01_OVERVIEW //")
+        self.route_code_label.setFont(mono_font(12, weight=QFont.Weight.Bold))
+        self.route_code_label.setStyleSheet(f"color: {COLORS['text_secondary']}; background: transparent;")
         self.page_title = QLabel("Overview")
         self.page_title.setProperty("role", "pageTitle")
+        title_top.addWidget(self.route_code_label)
+        title_top.addWidget(self.page_title)
+        title_top.addStretch(1)
+
         self.page_subtitle = QLabel("Morning briefing, verified shortlist, and market trust status")
         self.page_subtitle.setProperty("role", "secondary")
         self.page_subtitle.setWordWrap(True)
-        title_col.addWidget(self.page_title)
+        self.page_subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title_col.addLayout(title_top)
         title_col.addWidget(self.page_subtitle)
         header_row.addLayout(title_col, 1)
 
-        self.search_trigger_btn = QPushButton("Quick Switcher  Ctrl+K")
+        self.search_trigger_btn = QPushButton("CMD  Ctrl+K")
         self.search_trigger_btn.setIcon(nav_icon("search", COLORS["text_secondary"]))
         self.search_trigger_btn.setIconSize(nav_icon_size())
         self.search_trigger_btn.setAccessibleName("Open Quick Switcher Ctrl+K")
         self.search_trigger_btn.clicked.connect(self.open_command_palette)
         header_row.addWidget(self.search_trigger_btn)
 
-        self.refresh_btn = QPushButton("Refresh view")
+        self.refresh_btn = QPushButton("SYNC")
         self.refresh_btn.setProperty("variant", "primary")
         self.refresh_btn.setIcon(nav_icon("refresh", COLORS["on_silver"]))
         self.refresh_btn.setIconSize(nav_icon_size())
@@ -125,7 +236,13 @@ class MainWindow(QMainWindow):
         self.refresh_btn.clicked.connect(lambda: self.controller.refresh_all(force=True))
         header_row.addWidget(self.refresh_btn)
 
-        content_layout.addLayout(header_row)
+        self.arm_launch_btn = _ArmLaunchButton("ARM / LAUNCH SCAN", self)
+        self.arm_launch_btn.setAccessibleName("Arm and launch cloud scan")
+        self.arm_launch_btn.setToolTip("Open 06_OPERATIONS Cloud Scan Launch Console (Ctrl+6)")
+        self.arm_launch_btn.clicked.connect(lambda: self.navigate_to("operations"))
+        header_row.addWidget(self.arm_launch_btn)
+
+        content_layout.addWidget(header_bar)
 
         self.session_strip = SessionStrip(self)
         content_layout.addWidget(self.session_strip)
@@ -159,7 +276,7 @@ class MainWindow(QMainWindow):
         self.toast_banner.setObjectName("toastBanner")
         self.toast_banner.setStyleSheet(
             f"#toastBanner {{ background-color: {COLORS['surface_raised']}; "
-            f"border: 1px solid {COLORS['control_border']}; border-radius: 6px; }}"
+            f"border: 1px solid {COLORS['border_bright']}; border-radius: 0px; }}"
         )
         toast_layout = QHBoxLayout(self.toast_banner)
         toast_layout.setContentsMargins(12, 6, 12, 6)
@@ -329,6 +446,8 @@ class MainWindow(QMainWindow):
         self._current_route = route_key
         self.settings.last_route = route_key
         route = ROUTE_MAP[route_key]
+        code = _ROUTE_TELEMETRY_CODES.get(route_key, route_key.upper())
+        self.route_code_label.setText(f"{code} //")
         self.page_title.setText(route.label)
         self.page_subtitle.setText(route.description)
         self.rail.set_active_route(route_key)
@@ -336,6 +455,10 @@ class MainWindow(QMainWindow):
 
         if route_key == "operations" and self._operations is None:
             self.controller.refresh_operations()
+
+    def set_scan_live_state(self, active: bool, label: str | None = None) -> None:
+        """Update the persistent ARM / LAUNCH SCAN trigger state (wired in Prompt 3)."""
+        self.arm_launch_btn.set_live_state(active, label)
 
     def navigate_back(self) -> None:
         while self._route_history:
@@ -522,6 +645,9 @@ class MainWindow(QMainWindow):
         cand = self._pages.get("candidates")
         if cand and hasattr(cand, "apply_settings"):
             cand.apply_settings(updated)
+        for widget in self.findChildren(QWidget):
+            if hasattr(widget, "set_reduced_motion"):
+                widget.set_reduced_motion(updated.reduced_motion)
         save_settings(updated)
         self.show_toast("Appearance and desktop settings saved.")
 
@@ -564,6 +690,9 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange:
             minimized = bool(self.windowState() & Qt.WindowState.WindowMinimized)
             self.controller.set_window_minimized(minimized)
+            for widget in self.findChildren(QWidget):
+                if hasattr(widget, "set_window_minimized"):
+                    widget.set_window_minimized(minimized)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         geom = self.normalGeometry() if self.isMaximized() else self.geometry()

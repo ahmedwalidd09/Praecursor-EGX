@@ -1,4 +1,4 @@
-"""Persistent market/snapshot provenance strip below the workspace header."""
+"""Persistent market/snapshot tactical telemetry strip below the workspace header."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
+from praecursor.desktop.theme import COLORS
+from praecursor.desktop.widgets.fui_primitives import draw_hazard_stripes
 from praecursor.desktop.widgets.source_badge import SourceBadge
 
 CAIRO = ZoneInfo("Africa/Cairo")
@@ -31,7 +34,7 @@ def format_cairo_stamp(iso_value: str | None) -> str:
 
 
 class SessionStrip(QFrame):
-    """Single-band provenance strip: source badge, price session, target, verified, updated."""
+    """Tactical telemetry provenance strip: EGX online badge, run ID, sessions, and warnings."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -40,28 +43,39 @@ class SessionStrip(QFrame):
         self.setAccessibleName("Market session and snapshot provenance")
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 8, 14, 8)
-        layout.setSpacing(14)
+        layout.setContentsMargins(12, 7, 26, 7)
+        layout.setSpacing(12)
 
-        self.source_badge = SourceBadge("Initializing", variant="neutral")
+        self.source_badge = SourceBadge("EGX // INITIALIZING", variant="neutral")
         layout.addWidget(self.source_badge)
+
+        self.run_badge = SourceBadge("RUN #—", variant="neutral")
+        layout.addWidget(self.run_badge)
 
         self._fields: dict[str, QLabel] = {}
         specs = (
-            ("price_session", "Price session"),
-            ("target_session", "Target session"),
-            ("verified_through", "Verified through"),
-            ("updated", "Snapshot updated"),
-            ("policy", "Policy"),
+            ("price_session", "PRICE"),
+            ("target_session", "TARGET"),
+            ("verified_through", "VERIFIED"),
+            ("updated", "SYNCED"),
+            ("policy", "POLICY"),
         )
-        for key, caption in specs:
+        for idx, (key, caption) in enumerate(specs):
+            if idx > 0:
+                vdiv = QFrame()
+                vdiv.setFrameShape(QFrame.Shape.VLine)
+                vdiv.setFixedWidth(1)
+                vdiv.setFixedHeight(26)
+                vdiv.setStyleSheet(f"background-color: {COLORS['divider']}; border: none;")
+                layout.addWidget(vdiv)
+
             cell = QWidget()
             cell_layout = QVBoxLayout(cell)
             cell_layout.setContentsMargins(0, 0, 0, 0)
             cell_layout.setSpacing(1)
             cap = QLabel(caption)
             cap.setProperty("role", "muted")
-            cap.setStyleSheet("font-size: 11px;")
+            cap.setStyleSheet("font-family: 'Consolas', 'Courier New'; font-size: 10px; font-weight: 700;")
             val = QLabel("—")
             val.setProperty("mono", True)
             val.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -70,15 +84,46 @@ class SessionStrip(QFrame):
             layout.addWidget(cell)
             self._fields[key] = val
 
-        layout.addStretch(1)
         self.warning_label = QLabel("")
         self.warning_label.setProperty("role", "secondary")
         self.warning_label.setWordWrap(True)
-        layout.addWidget(self.warning_label)
+        self.warning_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.warning_label, 1)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        if rect.width() <= 16 or rect.height() <= 8:
+            return
+
+        painter.fillRect(rect, QColor(COLORS["surface"]))
+
+        # Sample 3 diagonal hazard ribbon accent at right edge
+        stripe_w = 24.0
+        if rect.width() > stripe_w + 40.0:
+            stripe_rect = QRectF(rect.right() - stripe_w, rect.top(), stripe_w, rect.height())
+            draw_hazard_stripes(painter, stripe_rect, stripe_width=5.0, gap_width=5.0)
+            cut = QPolygonF(
+                [
+                    QPointF(stripe_rect.left() - 1.0, rect.top()),
+                    QPointF(stripe_rect.left() + 9.0, rect.top()),
+                    QPointF(stripe_rect.left(), rect.bottom()),
+                    QPointF(stripe_rect.left() - 1.0, rect.bottom()),
+                ]
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(COLORS["surface"]))
+            painter.drawPolygon(cut)
+
+        painter.setPen(QPen(QColor(COLORS["control_border"]), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(rect)
 
     def update_from_snapshot(self, snapshot: dict[str, Any] | None) -> None:
         if not snapshot:
-            self.source_badge.set_badge("Offline / No data", variant="muted")
+            self.source_badge.set_badge("EGX // OFFLINE", variant="muted")
+            self.run_badge.set_badge("RUN #—", variant="muted")
             for lbl in self._fields.values():
                 lbl.setText("—")
             self.warning_label.setText("No cached or cloud snapshot available yet.")
@@ -91,22 +136,27 @@ class SessionStrip(QFrame):
         sync_stage = snapshot.get("sync_error_stage")
 
         if source_mode == "Unavailable":
-            self.source_badge.set_badge("Unavailable", variant="muted")
+            self.source_badge.set_badge("EGX // UNAVAILABLE", variant="muted")
         elif stale and source_mode == "Cloud snapshot":
-            self.source_badge.set_badge("Cloud snapshot (Stale)", variant="muted")
+            self.source_badge.set_badge("EGX // SNAPSHOT STALE", variant="muted")
         elif stale:
-            self.source_badge.set_badge(f"{source_mode} (Stale)", variant="muted")
+            self.source_badge.set_badge(f"EGX // {source_mode.upper()} STALE", variant="muted")
         elif source_mode == "Cloud snapshot":
-            self.source_badge.set_badge("Cloud snapshot", variant="silver")
+            self.source_badge.set_badge("EGX // SNAPSHOT ONLINE", variant="silver")
         else:
-            self.source_badge.set_badge(source_mode, variant="neutral")
+            self.source_badge.set_badge(f"EGX // {source_mode.upper()}", variant="neutral")
+
+        run_id = snapshot.get("run_id") or (snapshot.get("scan") or {}).get("run_id")
+        self.run_badge.set_badge(
+            f"RUN #{run_id}" if run_id is not None and str(run_id).strip() else "RUN #—",
+            variant="neutral",
+        )
 
         self._fields["price_session"].setText(str(snapshot.get("price_session") or "—"))
         self._fields["target_session"].setText(str(snapshot.get("target_session") or "—"))
         self._fields["verified_through"].setText(str(snapshot.get("verified_through") or "—"))
         raw_stamp = snapshot.get("snapshot_at") or (snapshot.get("scan") or {}).get("generated_at")
         self._fields["updated"].setText(format_cairo_stamp(raw_stamp))
-        run_id = snapshot.get("run_id") or (snapshot.get("scan") or {}).get("run_id")
         self._fields["updated"].setToolTip(
             f"Snapshot: {raw_stamp or 'Unknown'} | Run ID: {run_id or '—'} | Feature session: {snapshot.get('feature_session') or '—'}"
         )

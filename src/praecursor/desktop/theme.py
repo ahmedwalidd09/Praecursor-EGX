@@ -6,31 +6,41 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication, QPalette
 
 COLORS = {
-    "window_background": "#0B0B0B",
-    "navigation_background": "#101010",
-    "surface": "#141414",
-    "surface_raised": "#1C1C1C",
-    "surface_hover": "#252525",
-    "surface_pressed": "#303030",
-    "divider": "#343434",
-    "control_border": "#777777",
-    "text_primary": "#F3F3F3",
-    "text_secondary": "#B5B5B5",
-    "text_muted": "#949494",
-    "text_disabled": "#686868",
-    "silver": "#D5D5D5",
-    "silver_hover": "#E5E5E5",
-    "silver_pressed": "#BEBEBE",
-    "on_silver": "#111111",
-    "focus_ring": "#F3F3F3",
+    "window_background": "#000000",
+    "navigation_background": "#050505",
+    "surface": "#070707",
+    "surface_raised": "#0E0E0E",
+    "surface_hover": "#1A1A1A",
+    "surface_pressed": "#262626",
+    "divider": "#2C2C2C",
+    "control_border": "#555555",
+    "text_primary": "#F5F5F5",
+    "text_secondary": "#B8B8B8",
+    "text_muted": "#8A8A8A",
+    "text_disabled": "#5A5A5A",
+    "silver": "#F5F5F5",
+    "silver_hover": "#FFFFFF",
+    "silver_pressed": "#CCCCCC",
+    "on_silver": "#000000",
+    "focus_ring": "#FFFFFF",
     "plot_background": "#E5E5E5",
-    "plot_text": "#171717",
+    "plot_text": "#111111",
     "plot_grid": "#B8B8B8",
-    "plot_secondary": "#5A5A5A",
+    "plot_secondary": "#555555",
+    "panel_header_bg": "#F5F5F5",
+    "panel_header_fg": "#000000",
+    "border_bright": "#B8B8B8",
+    "border_active": "#F5F5F5",
+    "hazard_light": "#F5F5F5",
+    "hazard_dark": "#070707",
+    "chart_dark_bg": "#050505",
+    "chart_dark_text": "#F5F5F5",
+    "chart_dark_grid": "#242424",
+    "chart_dark_secondary": "#9A9A9A",
 }
 
 SPACING = (4, 8, 12, 16, 20, 24, 32)
-RADII = {"control": 5, "panel": 8, "dialog": 10}
+RADII = {"control": 0, "panel": 0, "dialog": 0}
 
 
 @dataclass(frozen=True)
@@ -167,7 +177,7 @@ def build_stylesheet(density_name: str = "standard", text_scale: float = 1.0, to
     c = COLORS
     r_ctrl, r_panel, r_dlg = RADII["control"], RADII["panel"], RADII["dialog"]
     return f"""
-QMainWindow, QWidget#MainContent, QDialog {{
+QMainWindow, QWidget#MainContent, QWidget#centralRoot, QDialog {{
     background-color: {c["window_background"]};
     color: {c["text_primary"]};
     font-family: "Segoe UI";
@@ -179,17 +189,17 @@ QScrollArea, QScrollArea > QWidget > QWidget {{
 }}
 QScrollBar:vertical {{
     width: 10px;
-    background: {c["surface"]};
+    background: {c["navigation_background"]};
     border: 0;
     margin: 0;
 }}
 QScrollBar::handle:vertical {{
-    background: {c["divider"]};
-    border-radius: 4px;
+    background: #3A3A3A;
+    border-radius: 0px;
     min-height: 28px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: {c["control_border"]};
+    background: {c["border_bright"]};
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
@@ -198,17 +208,17 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 }}
 QScrollBar:horizontal {{
     height: 10px;
-    background: {c["surface"]};
+    background: {c["navigation_background"]};
     border: 0;
     margin: 0;
 }}
 QScrollBar::handle:horizontal {{
-    background: {c["divider"]};
-    border-radius: 4px;
+    background: #3A3A3A;
+    border-radius: 0px;
     min-width: 28px;
 }}
 QScrollBar::handle:horizontal:hover {{
-    background: {c["control_border"]};
+    background: {c["border_bright"]};
 }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
@@ -221,22 +231,22 @@ QFrame#RailFrame {{
 }}
 QFrame#SurfaceFrame, QFrame[card="true"] {{
     background-color: {c["surface"]};
-    border: 1px solid {c["divider"]};
+    border: 1px solid #3A3A3A;
     border-radius: {r_panel}px;
 }}
 QFrame#RaisedPanel {{
     background-color: {c["surface_raised"]};
-    border: 1px solid {c["divider"]};
+    border: 1px solid {c["control_border"]};
     border-radius: {r_panel}px;
 }}
 QFrame#SessionStrip, QFrame#sessionStrip {{
     background-color: {c["surface"]};
-    border: 1px solid {c["divider"]};
+    border: 1px solid {c["control_border"]};
     border-radius: {r_panel}px;
 }}
 QFrame#BannerFrame {{
     background-color: {c["surface_raised"]};
-    border: 1px solid {c["control_border"]};
+    border: 1px solid {c["border_bright"]};
     border-radius: {r_ctrl}px;
 }}
 QFrame#DividerLine {{
@@ -247,19 +257,19 @@ QFrame#DividerLine {{
 QLabel#PageTitle, QLabel[role="pageTitle"] {{
     font-family: "Bahnschrift", "Segoe UI Semibold", "Segoe UI";
     font-size: {fs_title}px;
-    font-weight: 600;
+    font-weight: 700;
     color: {c["text_primary"]};
 }}
 QLabel#SectionTitle, QLabel[role="sectionTitle"] {{
     font-family: "Bahnschrift", "Segoe UI Semibold", "Segoe UI";
     font-size: {fs_section}px;
-    font-weight: 600;
+    font-weight: 700;
     color: {c["text_primary"]};
 }}
 QLabel#MetricValue, QLabel[role="kpi"] {{
     font-family: "Bahnschrift", "Segoe UI Semibold", "Segoe UI";
     font-size: {max(22, round(28 * text_scale))}px;
-    font-weight: 600;
+    font-weight: 700;
     color: {c["text_primary"]};
 }}
 QLabel#SecondaryText, QLabel[role="secondary"] {{
@@ -291,12 +301,13 @@ QPushButton, QToolButton {{
     border-radius: {r_ctrl}px;
     min-height: {ctrl_h}px;
     padding: 4px 12px;
+    font-family: "Bahnschrift", "Segoe UI Semibold", "Segoe UI";
     font-weight: 600;
     font-size: {fs_body}px;
 }}
 QPushButton:hover, QToolButton:hover {{
     background-color: {c["surface_hover"]};
-    border-color: {c["silver"]};
+    border-color: {c["border_active"]};
 }}
 QPushButton:pressed, QToolButton:pressed {{
     background-color: {c["surface_pressed"]};
@@ -320,6 +331,7 @@ QPushButton#PrimaryButton, QPushButton[variant="primary"] {{
     border: 1px solid {c["silver"]};
     min-height: {max(36, ctrl_h)}px;
     padding: 4px 16px;
+    font-weight: 700;
 }}
 QPushButton#PrimaryButton:hover, QPushButton[variant="primary"]:hover {{
     background-color: {c["silver_hover"]};
@@ -331,7 +343,7 @@ QPushButton#PrimaryButton:pressed, QPushButton[variant="primary"]:pressed {{
 QPushButton#PrimaryButton:focus, QPushButton[variant="primary"]:focus {{
     border: 2px solid {c["focus_ring"]};
 }}
-QPushButton#PrimaryButton:disabled {{
+QPushButton#PrimaryButton:disabled, QPushButton[variant="primary"]:disabled {{
     background-color: {c["surface_raised"]};
     color: {c["text_disabled"]};
     border-color: {c["divider"]};
@@ -344,7 +356,7 @@ QPushButton#NavItem {{
     text-align: left;
     min-height: {max(38, ctrl_h)}px;
     padding: 6px 12px;
-    font-weight: 500;
+    font-weight: 600;
 }}
 QPushButton#NavItem:hover {{
     background-color: {c["surface_raised"]};
@@ -357,7 +369,7 @@ QPushButton#NavItem[active="true"] {{
     background-color: {c["silver"]};
     color: {c["on_silver"]};
     border: 1px solid {c["silver"]};
-    font-weight: 600;
+    font-weight: 700;
 }}
 QPushButton#NavItem[active="true"]:hover {{
     background-color: {c["silver_hover"]};
@@ -383,7 +395,7 @@ QComboBox::drop-down {{
 QComboBox QAbstractItemView {{
     background-color: {c["surface_raised"]};
     color: {c["text_primary"]};
-    border: 1px solid {c["control_border"]};
+    border: 1px solid {c["border_bright"]};
     selection-background-color: {c["silver"]};
     selection-color: {c["on_silver"]};
 }}
@@ -394,6 +406,7 @@ QTableView, QListWidget {{
     border: 1px solid {c["divider"]};
     border-radius: {r_ctrl}px;
     gridline-color: {c["divider"]};
+    font-family: "Consolas", "Courier New";
     font-size: {fs_table}px;
     selection-background-color: {c["surface_hover"]};
     selection-color: {c["text_primary"]};
@@ -433,7 +446,7 @@ QCheckBox::indicator {{
     width: 15px;
     height: 15px;
     border: 1px solid {c["control_border"]};
-    border-radius: 3px;
+    border-radius: 0px;
     background-color: {c["surface"]};
 }}
 QCheckBox::indicator:hover {{
@@ -452,7 +465,7 @@ QHeaderView::section {{
     padding: 6px 10px;
     font-family: "Consolas", "Courier New";
     font-size: {fs_meta}px;
-    font-weight: 600;
+    font-weight: 700;
 }}
 QTabWidget::pane {{
     border: 1px solid {c["divider"]};
@@ -464,16 +477,18 @@ QTabBar::tab {{
     color: {c["text_secondary"]};
     border: 1px solid {c["divider"]};
     border-bottom: 0;
-    border-top-left-radius: {r_ctrl}px;
-    border-top-right-radius: {r_ctrl}px;
+    border-radius: 0px;
     padding: 8px 16px;
     margin-right: 4px;
     min-height: 24px;
+    font-family: "Bahnschrift", "Segoe UI Semibold", "Segoe UI";
+    font-weight: 600;
 }}
 QTabBar::tab:selected {{
     background-color: {c["silver"]};
     color: {c["on_silver"]};
-    font-weight: 600;
+    border-color: {c["silver"]};
+    font-weight: 700;
 }}
 QTabBar::tab:focus {{
     border: 2px solid {c["focus_ring"]};
@@ -488,7 +503,7 @@ QStatusBar {{
 QMenu {{
     background-color: {c["surface_raised"]};
     color: {c["text_primary"]};
-    border: 1px solid {c["control_border"]};
+    border: 1px solid {c["border_bright"]};
     border-radius: {r_ctrl}px;
     padding: 4px;
 }}
@@ -503,7 +518,7 @@ QSplitter::handle {{
 QToolTip {{
     background-color: {c["surface_raised"]};
     color: {c["text_primary"]};
-    border: 1px solid {c["control_border"]};
+    border: 1px solid {c["border_bright"]};
     padding: 4px 8px;
 }}
 """

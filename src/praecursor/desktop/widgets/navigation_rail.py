@@ -1,9 +1,9 @@
-"""Collapsible desktop navigation rail (224px expanded, 64px compact)."""
+"""Collapsible tactical monochrome FUI navigation rail (188px expanded, 64px compact)."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,62 +16,164 @@ from PySide6.QtWidgets import (
 
 from praecursor.desktop.navigation import BOTTOM_ROUTES, PRIMARY_ROUTES, ROUTES
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.theme import COLORS, heading_font, mono_font
+from praecursor.desktop.widgets.fui_primitives import chamfer_polygon, draw_corner_brackets
+
+_TACTICAL_NAV_CODES: dict[str, tuple[str, str]] = {
+    "overview": ("01", "OVERVIEW"),
+    "candidates": ("02", "CANDIDATES"),
+    "history": ("03", "HISTORY"),
+    "research": ("04", "RESEARCH"),
+    "news": ("05", "NEWS"),
+    "operations": ("06", "OPS"),
+    "settings": ("07", "CONFIG"),
+}
 
 
 class _RailButton(QPushButton):
-    """Single navigation button in the persistent left rail."""
+    """Sample 3 chamfered numbered nav tile with inverted solid-white active state & L-brackets."""
 
-    def __init__(self, key: str, title: str, icon_name: str, shortcut: str, parent=None) -> None:
+    def __init__(
+        self,
+        key: str,
+        title: str,
+        icon_name: str,
+        shortcut: str,
+        index_code: str,
+        short_code: str,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self.route_key = key
         self.full_title = title
         self.icon_name = icon_name
         self.shortcut_hint = shortcut
+        self.index_code = index_code
+        self.short_code = short_code
+        self._active = False
+        self._collapsed = False
+        self._hovered = False
         self.setCheckable(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setMinimumHeight(38)
+        self.setMinimumHeight(46)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setIconSize(nav_icon_size())
         self.setAccessibleName(title)
-        self.setToolTip(f"{title} ({shortcut})")
+        self.setToolTip(f"{index_code} {short_code} — {title} ({shortcut})")
         self._apply_visual(active=False, collapsed=False)
 
     def _apply_visual(self, *, active: bool, collapsed: bool) -> None:
-        self.setChecked(active)
-        if collapsed:
-            self.setText("")
-            self.setIcon(nav_icon(self.icon_name, COLORS["on_silver"] if active else COLORS["text_secondary"]))
-        else:
-            self.setText(f"  {self.full_title}")
-            self.setIcon(nav_icon(self.icon_name, COLORS["on_silver"] if active else COLORS["text_secondary"]))
+        self._active = bool(active)
+        self._collapsed = bool(collapsed)
+        self.setChecked(self._active)
+        self.setText("")
+        self.setIcon(nav_icon(self.icon_name, COLORS["on_silver"] if self._active else COLORS["text_secondary"]))
+        self.update()
 
-        if active:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: {COLORS['silver']}; color: {COLORS['on_silver']}; "
-                f"border: 1px solid {COLORS['silver']}; border-radius: 7px; "
-                f"text-align: left; padding: 6px 10px; font-weight: 600; font-size: 13px; }}"
-                f"QPushButton:hover {{ background-color: {COLORS['silver_hover']}; }}"
-                f"QPushButton:focus {{ border: 2px solid {COLORS['focus_ring']}; }}"
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        outer = QRectF(self.rect())
+        tile_rect = outer.adjusted(3.5, 2.5, -3.5, -2.5)
+        if tile_rect.width() <= 8 or tile_rect.height() <= 8:
+            return
+
+        poly = chamfer_polygon(tile_rect, 7.0)
+        clip = QPainterPath()
+        clip.addPolygon(poly)
+
+        if self._active:
+            bg = QColor(COLORS["silver_hover"] if self._hovered else COLORS["silver"])
+            border = QColor(COLORS["silver_hover"])
+            fg = QColor(COLORS["on_silver"])
+            idx_fg = QColor(COLORS["on_silver"])
+            border_w = 1.5
+        elif self._hovered:
+            bg = QColor(COLORS["surface_hover"])
+            border = QColor(COLORS["border_bright"])
+            fg = QColor(COLORS["text_primary"])
+            idx_fg = QColor(COLORS["text_secondary"])
+            border_w = 1.0
+        else:
+            bg = QColor(COLORS["surface_raised"])
+            border = QColor("#3D3D3D")
+            fg = QColor(COLORS["text_secondary"])
+            idx_fg = QColor(COLORS["text_muted"])
+            border_w = 1.0
+
+        painter.fillPath(clip, bg)
+        pen = QPen(border, border_w)
+        pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPolygon(poly)
+
+        if self._active:
+            draw_corner_brackets(
+                painter,
+                outer.adjusted(1.0, 0.5, -1.0, -0.5),
+                length=8.0,
+                color=COLORS["border_active"],
+                thickness=2.0,
+            )
+
+        if self.hasFocus():
+            focus_pen = QPen(QColor(COLORS["focus_ring"]), 2.0)
+            focus_pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            painter.setPen(focus_pen)
+            painter.drawRect(outer.adjusted(1.0, 1.0, -1.0, -1.0))
+
+        icon = nav_icon(self.icon_name, COLORS["on_silver"] if self._active else (COLORS["text_primary"] if self._hovered else COLORS["text_secondary"]))
+        if self._collapsed:
+            pix_size = 16
+            pm = icon.pixmap(pix_size, pix_size)
+            ix = tile_rect.center().x() - pix_size * 0.5
+            iy = tile_rect.top() + 5.0
+            painter.drawPixmap(QPointF(ix, iy), pm)
+            painter.setFont(mono_font(10, weight=QFont.Weight.Bold))
+            painter.setPen(idx_fg)
+            painter.drawText(
+                QRectF(tile_rect.left(), tile_rect.bottom() - 16.0, tile_rect.width(), 14.0),
+                Qt.AlignmentFlag.AlignCenter,
+                self.index_code,
             )
         else:
-            self.setStyleSheet(
-                f"QPushButton {{ background-color: transparent; color: {COLORS['text_secondary']}; "
-                f"border: 1px solid transparent; border-radius: 7px; "
-                f"text-align: left; padding: 6px 10px; font-weight: 500; font-size: 13px; }}"
-                f"QPushButton:hover {{ background-color: {COLORS['surface_hover']}; color: {COLORS['text_primary']}; }}"
-                f"QPushButton:pressed {{ background-color: {COLORS['surface_pressed']}; }}"
-                f"QPushButton:focus {{ border: 2px solid {COLORS['focus_ring']}; }}"
-            )
+            pm = icon.pixmap(16, 16)
+            ix = tile_rect.left() + 10.0
+            iy = tile_rect.center().y() - 8.0
+            painter.drawPixmap(QPointF(ix, iy), pm)
+
+            text_x = ix + 24.0
+            top_rect = QRectF(text_x, tile_rect.top() + 4.0, max(10.0, tile_rect.right() - text_x - 8.0), 15.0)
+            bot_rect = QRectF(text_x, tile_rect.top() + 18.0, max(10.0, tile_rect.right() - text_x - 8.0), 20.0)
+
+            painter.setFont(mono_font(10, weight=QFont.Weight.Bold))
+            painter.setPen(idx_fg)
+            painter.drawText(top_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.index_code)
+
+            painter.setFont(heading_font(12, weight=QFont.Weight.Bold))
+            painter.setPen(fg)
+            painter.drawText(bot_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.short_code)
 
 
 class NavigationRail(QFrame):
-    """Persistent left navigation rail with expanded/collapsed modes and Up/Down nav."""
+    """Persistent left tactical navigation rail with expanded/collapsed modes and Up/Down nav."""
 
     routeSelected = Signal(str)
     collapseToggled = Signal(bool)
 
-    EXPANDED_WIDTH = 224
+    EXPANDED_WIDTH = 196
     COLLAPSED_WIDTH = 64
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -86,12 +188,12 @@ class NavigationRail(QFrame):
         self.setFixedWidth(self.EXPANDED_WIDTH)
         self.setStyleSheet(
             f"#navigationRail {{ background-color: {COLORS['navigation_background']}; "
-            f"border-right: 1px solid {COLORS['divider']}; }}"
+            f"border-right: 1px solid {COLORS['control_border']}; }}"
         )
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 14, 10, 12)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 12, 8, 10)
+        root.setSpacing(5)
 
         header = QHBoxLayout()
         header.setContentsMargins(4, 0, 0, 8)
@@ -99,14 +201,16 @@ class NavigationRail(QFrame):
 
         brand_col = QVBoxLayout()
         brand_col.setContentsMargins(0, 0, 0, 0)
-        brand_col.setSpacing(0)
-        self._brand_title = QLabel("Praecursor")
+        brand_col.setSpacing(1)
+        self._brand_title = QLabel("PRAECURSOR")
+        self._brand_title.setFont(heading_font(15, weight=QFont.Weight.Bold))
         self._brand_title.setStyleSheet(
-            f"color: {COLORS['text_primary']}; font-size: 15px; font-weight: 700; background: transparent;"
+            f"color: {COLORS['text_primary']}; background: transparent; letter-spacing: 1px;"
         )
-        self._brand_sub = QLabel("EGX Market Workspace")
+        self._brand_sub = QLabel("EGX // HUD TERMINAL")
+        self._brand_sub.setFont(mono_font(10))
         self._brand_sub.setStyleSheet(
-            f"color: {COLORS['text_muted']}; font-size: 11px; background: transparent;"
+            f"color: {COLORS['text_muted']}; background: transparent;"
         )
         brand_col.addWidget(self._brand_title)
         brand_col.addWidget(self._brand_sub)
@@ -122,8 +226,9 @@ class NavigationRail(QFrame):
         header.addWidget(self.collapse_btn)
         root.addLayout(header)
 
-        for route in PRIMARY_ROUTES:
-            btn = _RailButton(route.route_id, route.label, route.icon_name, route.shortcut, self)
+        for idx, route in enumerate(PRIMARY_ROUTES, start=1):
+            code, short = _TACTICAL_NAV_CODES.get(route.route_id, (f"{idx:02d}", route.label.upper()))
+            btn = _RailButton(route.route_id, route.label, route.icon_name, route.shortcut, code, short, self)
             btn.clicked.connect(lambda checked=False, k=route.route_id: self.routeSelected.emit(k))
             btn.installEventFilter(self)
             root.addWidget(btn)
@@ -139,7 +244,8 @@ class NavigationRail(QFrame):
         root.addWidget(sep)
 
         for route in BOTTOM_ROUTES:
-            btn = _RailButton(route.route_id, route.label, route.icon_name, route.shortcut, self)
+            code, short = _TACTICAL_NAV_CODES.get(route.route_id, ("07", route.label.upper()))
+            btn = _RailButton(route.route_id, route.label, route.icon_name, route.shortcut, code, short, self)
             btn.clicked.connect(lambda checked=False, k=route.route_id: self.routeSelected.emit(k))
             btn.installEventFilter(self)
             root.addWidget(btn)
@@ -165,7 +271,7 @@ class NavigationRail(QFrame):
         return self._collapsed
 
     def set_touch_friendly(self, enabled: bool) -> None:
-        height = 44 if enabled else 38
+        height = 50 if enabled else 46
         for btn in self._ordered_buttons:
             btn.setMinimumHeight(height)
 

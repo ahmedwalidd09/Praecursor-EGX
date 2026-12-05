@@ -120,6 +120,12 @@ def configure_logging() -> Path:
     return log_path
 
 
+def _default_reduced_motion() -> bool:
+    from praecursor.desktop.theme import os_reduced_motion
+
+    return os_reduced_motion()
+
+
 @dataclass
 class DesktopSettings:
     """Persisted user preferences and layout state for Praecursor Desktop."""
@@ -134,7 +140,9 @@ class DesktopSettings:
     desktop_notifications: bool = False
     notify_new_shortlist: bool = True
     notify_stale_feed: bool = True
+    reduced_motion: bool = field(default_factory=_default_reduced_motion)
     reduced_motion_override: bool | None = None
+    chart_theme: str = "tactical_dark"
     show_shadow_plans_default: bool = False
     check_updates_on_launch: bool = False
     dismissed_release_tag: str = ""
@@ -147,6 +155,9 @@ class DesktopSettings:
             self.density = "standard"
         self.text_scale = max(0.85, min(1.5, float(self.text_scale or 1.0)))
         self.auto_refresh_minutes = max(0, min(120, int(self.auto_refresh_minutes or 0)))
+        self.reduced_motion = bool(self.reduced_motion)
+        if self.chart_theme not in ("tactical_dark", "paper_light"):
+            self.chart_theme = "tactical_dark"
         self.check_updates_on_launch = bool(self.check_updates_on_launch)
         self.dismissed_release_tag = str(self.dismissed_release_tag or "").strip()[:32]
         if self.chart_bars not in (20, 60, 120):
@@ -177,6 +188,8 @@ def load_settings(path: Path | None = None) -> tuple[DesktopSettings, str | None
         if not isinstance(raw, dict):
             raise ValueError("Settings root is not an object")
         known = {k: v for k, v in raw.items() if k in DesktopSettings.__dataclass_fields__}
+        if "reduced_motion" not in known and raw.get("reduced_motion_override") is not None:
+            known["reduced_motion"] = bool(raw["reduced_motion_override"])
         return DesktopSettings(**known).clamp_values(), None
     except Exception as exc:
         backup = target.with_suffix(".corrupt.json")

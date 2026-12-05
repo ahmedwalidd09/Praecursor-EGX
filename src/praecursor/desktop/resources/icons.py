@@ -87,6 +87,19 @@ _ICON_PATHS: dict[str, str] = {
         '<polyline points="8 8 12 4 16 8"/>'
         '<path d="M5 16v3h14v-3"/>'
     ),
+    "launch": (
+        '<circle cx="12" cy="12" r="7"/>'
+        '<circle cx="12" cy="12" r="2.5"/>'
+        '<line x1="12" y1="2" x2="12" y2="6"/>'
+        '<line x1="12" y1="18" x2="12" y2="22"/>'
+        '<line x1="2" y1="12" x2="6" y2="12"/>'
+        '<line x1="18" y1="12" x2="22" y2="12"/>'
+    ),
+    "hazard": (
+        '<polygon points="12 3 22 20 2 20"/>'
+        '<line x1="12" y1="9" x2="12" y2="14"/>'
+        '<line x1="12" y1="17" x2="12.01" y2="17"/>'
+    ),
 }
 
 

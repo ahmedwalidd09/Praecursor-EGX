@@ -36,11 +36,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install pandas numpy scipy scikit-learn joblib tzdata
+      - run: pip install pandas numpy scipy scikit-learn joblib tzdata beautifulsoup4
       - name: Restore Durable State
         id: restore
         run: |
-          mkdir -p database reports
+          mkdir -p database data reports
           gh release download db-latest --pattern praecursor.db.gz --dir database --clobber
           gunzip -f database/praecursor.db.gz
           python tools/database_state.py check
@@ -64,6 +64,23 @@ jobs:
           python tools/database_state.py backup
           gzip -c database/backup.db > database/praecursor.db.gz
           gh release upload db-latest database/praecursor.db.gz --clobber
+      - name: Build and Publish Pre-Projected Workspace Snapshot
+        if: always() && steps.restore.outcome == 'success' && inputs.dry_run != true
+        run: |
+          if [ -f "database/backup.db" ] && [ -f "database/praecursor.db.gz" ]; then
+            mkdir -p data
+            if gh release download models-latest --pattern model-state.zip --dir data --clobber; then
+              python tools/model_state.py restore
+            fi
+            python tools/build_workspace_snapshot.py \
+              --database database/backup.db \
+              --validation-dir reports \
+              --output database/workspace-snapshot.json.gz \
+              --db-archive database/praecursor.db.gz \
+              --models-archive data/model-state.zip
+            echo "Compressed workspace snapshot size: $(ls -lh database/workspace-snapshot.json.gz | awk '{print $5}')"
+            gh release upload db-latest database/workspace-snapshot.json.gz --clobber
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

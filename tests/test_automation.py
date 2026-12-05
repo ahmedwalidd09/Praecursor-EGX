@@ -362,3 +362,33 @@ def test_step3_workflows_yaml_and_cloudflare_scheduler_contract():
         allowed_inputs = set(triggers["workflow_dispatch"]["inputs"])
         input_keys = set(re.findall(r'(\w+):\s*"[^"]*"', block.split("inputs:", 1)[1]))
         assert input_keys.issubset(allowed_inputs)
+
+
+def test_weekly_review_workflow_publishes_workspace_snapshot():
+    yaml = pytest.importorskip("yaml")
+    root = Path(__file__).resolve().parents[1]
+    wf_path = root / ".github" / "workflows" / "weekly_review.yml"
+    parsed = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    assert parsed["concurrency"]["group"] == "daily-egx-scan"
+    assert parsed["concurrency"]["cancel-in-progress"] is False
+
+    steps = parsed["jobs"]["review"]["steps"]
+    install_runs = "\n".join(str(step.get("run", "")) for step in steps if "pip install" in str(step.get("run", "")))
+    assert "beautifulsoup4" in install_runs
+
+    by_name = {step.get("name"): idx for idx, step in enumerate(steps) if step.get("name")}
+    persist_idx = by_name["Persist Outcomes and Delivery Receipt"]
+    snapshot_idx = by_name["Build and Publish Pre-Projected Workspace Snapshot"]
+    assert snapshot_idx > persist_idx
+
+    expected_if = "always() && steps.restore.outcome == 'success' && inputs.dry_run != true"
+    assert steps[persist_idx]["if"] == expected_if
+    snapshot_step = steps[snapshot_idx]
+    assert snapshot_step["if"] == expected_if
+    snapshot_run = str(snapshot_step.get("run", ""))
+    assert "tools/build_workspace_snapshot.py" in snapshot_run
+    assert "--db-archive database/praecursor.db.gz" in snapshot_run
+    assert "--models-archive data/model-state.zip" in snapshot_run
+    assert "models-latest" in snapshot_run
+    assert "gh release upload db-latest database/workspace-snapshot.json.gz --clobber" in snapshot_run

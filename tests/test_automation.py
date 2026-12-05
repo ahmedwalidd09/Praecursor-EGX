@@ -392,3 +392,28 @@ def test_weekly_review_workflow_publishes_workspace_snapshot():
     assert "--models-archive data/model-state.zip" in snapshot_run
     assert "models-latest" in snapshot_run
     assert "gh release upload db-latest database/workspace-snapshot.json.gz --clobber" in snapshot_run
+
+
+def test_vendored_tvdatafeed_and_no_dead_git_dependency():
+    from praecursor.collectors._tvdatafeed import Interval, TvDatafeed
+    from praecursor.collectors.tradingview_source import TradingViewSource
+
+    assert TradingViewSource is not None
+    assert Interval.in_daily.value == "1D"
+    assert Interval.in_15_minute.value == "15"
+
+    raw = '{"s":[{"i":0,"v":[1700000000,10.0,11.0,9.5,10.5,12345]}]}'
+    df = TvDatafeed._TvDatafeed__create_df(raw, "EGX:COMI")
+    assert df is not None
+    assert list(df.columns) == ["symbol", "open", "high", "low", "close", "volume"]
+    assert len(df) == 1
+    assert df.iloc[0]["symbol"] == "EGX:COMI"
+    assert df.iloc[0]["open"] == 10.0
+    assert df.iloc[0]["high"] == 11.0
+    assert df.iloc[0]["low"] == 9.5
+    assert df.iloc[0]["close"] == 10.5
+    assert df.iloc[0]["volume"] == 12345.0
+
+    root = Path(__file__).resolve().parents[1]
+    for name in ("pyproject.toml", "requirements.txt"):
+        assert "rongardF/tvdatafeed" not in (root / name).read_text(encoding="utf-8")

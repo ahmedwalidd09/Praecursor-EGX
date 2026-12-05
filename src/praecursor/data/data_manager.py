@@ -100,7 +100,7 @@ class DataManager:
         source = self._select_source(source_name)
         
         # Check cache if available (not doing 12h check for simplicity, just fetching or using load_intraday)
-        from tvDatafeed import Interval
+        from praecursor.collectors._tvdatafeed import Interval
         # Try fetching with 15 minute interval
         # This will fail if source doesn't support interval, but for now we expect TradingViewSource
         if hasattr(source, 'fetch_history') and source.name == "tradingview":

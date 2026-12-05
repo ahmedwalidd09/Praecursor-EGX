@@ -3,7 +3,7 @@ import threading
 import time as time_module
 from datetime import date, datetime, timedelta, time
 import pandas as pd
-from tvDatafeed import TvDatafeed, Interval
+from praecursor.collectors._tvdatafeed import TvDatafeed, Interval
 
 from praecursor.collectors.collection_result import CollectionResult
 from praecursor.collectors.market_data_source import MarketDataSource

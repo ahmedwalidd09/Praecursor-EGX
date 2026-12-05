@@ -33,6 +33,8 @@ def send_owner(text):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run",action="store_true")
     args = parser.parse_args()

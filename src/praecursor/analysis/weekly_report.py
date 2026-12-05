@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from praecursor.analysis.corporate_actions import scan_disclosure_candidates
 from praecursor.analysis.maturity_gates import compute_maturity_gate_progress, count_ml_mature_sessions
 from praecursor.analysis.outcomes import outcome_category, LABEL_VERSION
 from praecursor.analysis.research import frozen_evidence
@@ -42,7 +43,7 @@ def _load_validation(validation, validation_dir):
     return loaded or None
 
 
-def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None):
+def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None, manifest_path=None):
     now = now or datetime.now(timezone.utc)
     start = end-timedelta(days=4)
     week = frame[frame.session.between(start.isoformat(),end.isoformat())]
@@ -82,6 +83,35 @@ def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=
         validation=validation_payload,
         ml_mature_sessions=ml_counts,
     )
+    ca_scan = scan_disclosure_candidates(conn, manifest_path=manifest_path, include_recorded=False, limit=10)
+    corporate_action_candidates = {
+        "table_present": ca_scan["table_present"],
+        "scanned_disclosures": ca_scan["scanned_disclosures"],
+        "candidate_count": ca_scan["candidate_count"],
+        "unresolved_count": ca_scan["unresolved_count"],
+        "pending_count": ca_scan["pending_count"],
+        "already_in_manifest_count": ca_scan["already_in_manifest_count"],
+        "auto_applied": False,
+        "items": [
+            {
+                key: item.get(key)
+                for key in (
+                    "event_id",
+                    "published_date",
+                    "symbol",
+                    "action_type",
+                    "status",
+                    "review_required",
+                    "reason",
+                    "extracted_ratio_text",
+                    "extracted_effective_session",
+                    "matched_snippet",
+                    "source_url",
+                )
+            }
+            for item in ca_scan["candidates"]
+        ],
+    }
     return dict(week_start=start.isoformat(),week_end=end.isoformat(),created_at=now.isoformat(),
         protocol=PROTOCOL, predictions=len(rows), sessions=int(picks.session.nunique()),
         target_hits=sum(r["target"]=="hit" for r in rows),target_misses=sum(r["target"]=="miss" for r in rows),
@@ -93,15 +123,16 @@ def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=
         data_quality={key:quality.get(key) for key in ("checked_at","expected_session","coverage_pct","market_wide_data_gap","stale_or_missing","conflicting_or_invalid","unknown_or_conflicting_currency","review_queue","calendar_status")},
         predictions_detail=rows, experiments=experiments, disclosure_study=disclosure, adaptive_levels=adaptive,
         indicator_study=indicator_study, maturity_gates=maturity_gates,
+        corporate_action_candidates=corporate_action_candidates,
         definitions="Hit/miss = target touched/not touched. Trade profit is net of assumed costs. Ambiguous barrier order is separate; its return is a conservative stop-first scenario. Unfilled is cash; unresolved is not a loss.")
 
 
-def freeze_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None):
+def freeze_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None, manifest_path=None):
     conn.executescript(SCHEMA)
     existing = conn.execute("SELECT payload FROM weekly_reports WHERE week_end=?",(end.isoformat(),)).fetchone()
     if existing:
         return json.loads(existing[0])
-    report = build_weekly(conn,frame,end,now,validation=validation,validation_dir=validation_dir)
+    report = build_weekly(conn,frame,end,now,validation=validation,validation_dir=validation_dir,manifest_path=manifest_path)
     digest = hashlib.sha256(json.dumps(PROTOCOL,sort_keys=True).encode()).hexdigest()[:16]
     report["protocol_hash"] = digest
     conn.execute("INSERT INTO weekly_reports(week_end,created_at,protocol_hash,payload) VALUES (?,?,?,?)",
@@ -177,4 +208,36 @@ def format_weekly(report):
         if any_beyond:
             gate_lines.append("*Extends beyond verified market closures; unannounced holidays may shift unlock.")
         lines.append("\n".join(gate_lines))
+    if isinstance(ca := report.get("corporate_action_candidates"), dict):
+        if not ca.get("table_present"):
+            lines.append("Corporate action candidates (unverified, review-only): disclosure archive unavailable.")
+        else:
+            pending = int(ca.get("pending_count") or 0)
+            if pending == 0:
+                lines.append(
+                    f"Corporate action candidates (unverified, review-only): 0 pending "
+                    f"({ca.get('scanned_disclosures', 0)} disclosures scanned; none auto-applied)."
+                )
+            else:
+                ca_lines = [
+                    f"Corporate action candidates (unverified, review-only; never auto-applied): "
+                    f"{ca.get('candidate_count', 0)} candidate, {ca.get('unresolved_count', 0)} unresolved ({pending} pending):"
+                ]
+                for item in (ca.get("items") or [])[:5]:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = item.get("symbol") or "UNRESOLVED_SYMBOL"
+                    line = (
+                        f"- [{item.get('status', 'unresolved')}] {sym} | {item.get('action_type', 'unknown')} | "
+                        f"{item.get('published_date') or 'unknown-date'} | {item.get('event_id', '')} | "
+                        f"{item.get('reason', '')}"
+                    )
+                    if item.get("extracted_effective_session"):
+                        line += f" | ex {item['extracted_effective_session']}"
+                    ca_lines.append(line)
+                if pending > 5:
+                    ca_lines.append(
+                        f"- ... +{pending - 5} more (run: python tools/manage_corporate_actions.py scan-disclosures)"
+                    )
+                lines.append("\n".join(ca_lines))
     return "\n\n".join(lines)

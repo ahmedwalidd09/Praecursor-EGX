@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from praecursor.analysis.corporate_actions import (
     DEFAULT_MANIFEST,
     audit_corporate_actions,
+    scan_disclosure_candidates,
     sync_corporate_actions,
     upsert_corporate_action,
 )
@@ -26,10 +27,57 @@ def _open_readonly(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _format_scan_text(payload: dict) -> str:
+    lines = [
+        f"Corporate-action disclosure scan (read-only) | scanned={payload['scanned_disclosures']} | "
+        f"candidate={payload['candidate_count']} | unresolved={payload['unresolved_count']} | "
+        f"in_manifest={payload['already_in_manifest_count']}"
+    ]
+    if not payload.get("table_present"):
+        lines.append("disclosure_events table is not present in database.")
+    items = payload.get("candidates") or []
+    if not items:
+        lines.append("No new unverified corporate-action candidates found.")
+    for item in items:
+        sym = item.get("symbol") or "UNRESOLVED_SYMBOL"
+        header = (
+            f"- [{str(item.get('status') or '').upper()}] {item.get('published_date') or 'unknown-date'} | "
+            f"{sym} | {item.get('action_type')} | {item.get('event_id')} | reason={item.get('reason')}"
+        )
+        if item.get("in_manifest"):
+            header += f" (in_manifest:{item.get('manifest_match_reason')})"
+        lines.append(header)
+        details: list[str] = []
+        if item.get("extracted_ratio_text"):
+            details.append(f"ratio={item['extracted_ratio_text']}")
+        if item.get("extracted_effective_session"):
+            details.append(f"ex_date={item['extracted_effective_session']}")
+        if item.get("proposed_price_factor") is not None:
+            details.append(f"proposed_factor={item['proposed_price_factor']}")
+        if details:
+            lines.append("  " + " | ".join(details))
+        if item.get("matched_snippet"):
+            lines.append(f"  snippet: {item['matched_snippet']}")
+        if item.get("source_url"):
+            lines.append(f"  source: {item['source_url']}")
+    lines.append(
+        "Read-only scan complete: config/corporate_actions.json and database were not modified; "
+        "unverified candidates are never auto-applied."
+    )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Audit or sync authoritative EGX corporate_actions records.")
+    parser.add_argument("command", nargs="?", choices=["scan-disclosures"], help="Optional read-only command (scan-disclosures).")
     parser.add_argument("--db", type=Path, default=DATABASE, help="SQLite database path.")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Path to corporate_actions.json manifest.")
+    parser.add_argument("--scan-disclosures", action="store_true", help="Alias for read-only scan-disclosures command.")
+    parser.add_argument("--include-recorded", action="store_true", help="Include candidates already recorded in corporate_actions.json.")
+    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format for scan-disclosures (default: text).")
+    parser.add_argument("--json", action="store_true", help="Shorthand for --format json on scan-disclosures.")
     parser.add_argument("--sync", action="store_true", help="Sync manifest and disclosure_events into corporate_actions.")
     parser.add_argument("--no-disclosures", action="store_true", help="Skip scanning disclosure_events during --sync.")
     parser.add_argument("--audit", action="store_true", help="Run read-only audit of corporate_actions and price jumps.")
@@ -44,8 +92,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verified", action="store_true", help="Mark added record as verified (requires factor > 0).")
     args = parser.parse_args(argv)
 
-    if not (args.sync or args.audit or args.add):
-        parser.error("Specify at least one of --sync, --audit, or --add.")
+    wants_scan = (args.command == "scan-disclosures") or args.scan_disclosures
+    if wants_scan and (args.sync or args.add):
+        parser.error("scan-disclosures is strictly read-only and cannot be combined with --sync or --add.")
+
+    if not (wants_scan or args.sync or args.audit or args.add):
+        parser.error("Specify scan-disclosures or at least one of --sync, --audit, or --add.")
+
+    if wants_scan:
+        if not args.db.exists():
+            print(json.dumps({"error": f"Database not found: {args.db}"}))
+            return 1
+        with closing(_open_readonly(args.db)) as conn:
+            payload = scan_disclosure_candidates(
+                conn,
+                manifest_path=args.manifest,
+                include_recorded=args.include_recorded,
+            )
+        if args.json or args.format == "json":
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(_format_scan_text(payload))
+        return 0
 
     if args.audit and not (args.sync or args.add):
         if not args.db.exists():

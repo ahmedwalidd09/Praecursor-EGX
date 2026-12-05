@@ -12,6 +12,7 @@ from praecursor.reporting.workspace_snapshot import (
     atomic_write,
     copy_bounded,
     decode,
+    encode,
     projection,
     validate,
 )
@@ -71,12 +72,7 @@ def build_workspace_snapshot(
         state["source_digests"] = source_digests
     state = validate(state, now)
 
-    payload = json.dumps(
-        state,
-        ensure_ascii=False,
-        allow_nan=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
+    payload = encode(state)
     if len(payload) > MAX_BYTES:
         raise ValueError(f"Projected workspace snapshot exceeds {MAX_BYTES} byte limit ({len(payload)} bytes)")
     decode(payload, now)

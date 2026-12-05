@@ -415,8 +415,78 @@ def test_real_engine_projection_through_desktop_pages(qt_app, authorized_env, tm
     assert "verified-egp-v1" in res_page._indicator_table.item(0, 0).text()
     assert "published_prediction" in res_page._indicator_table.item(0, 1).text()
 
+    # Maturity Gate Progress card/table on Performance tab
+    mg = loaded["research"]["maturity_gates"]
+    assert len(mg["gates"]) == 5
+    assert res_page._maturity_table.accessibleName() == "Maturity gate progress table"
+    assert res_page._maturity_table.rowCount() == 5
+    assert "1/40" in res_page._maturity_table.item(0, 1).text()
+    assert res_page._maturity_table.item(1, 2).text() == "Unresolved"
+    assert "0/60" in res_page._maturity_table.item(2, 1).text()
+    assert res_page._maturity_table.item(2, 2).text() == "Accumulating"
+    assert "1/60" in res_page._maturity_table.item(3, 1).text()
+    assert "/140" in res_page._maturity_table.item(4, 1).text()
+    assert "3 splits" in res_page._maturity_table.item(4, 1).text()
+
+    # Compact 980x660 check on ResearchPage (zero horizontal overflow & zero overlap)
+    win.resize(980, 660)
+    win.navigate_to("research")
+    qt_app.processEvents()
+    from PySide6.QtWidgets import QScrollArea
+
+    for sc in res_page.findChildren(QScrollArea):
+        if sc.isVisible() and sc.widget() is not None:
+            assert sc.widget().width() <= sc.viewport().width()
+
     win.close()
     ctrl.shutdown(timeout_ms=1000)
+
+
+def test_research_page_handles_older_snapshot_without_maturity_gates(qt_app):
+    from praecursor.desktop.pages.research import ResearchPage
+    from praecursor.reporting.workspace_snapshot import decode
+
+    now = datetime(2026, 11, 26, 17, 0, tzinfo=timezone.utc)
+    legacy = {
+        "version": 1,
+        "generated_at": now.isoformat(),
+        "asset_identity": "legacy-v1-test",
+        "run_id": 1,
+        "feature_session": "2026-11-25",
+        "verified_through": "2026-11-25",
+        "verification_updated_at": now.isoformat(),
+        "selection_policy": "verified-egp-v1",
+        "plan_versions": {},
+        "partial_failures": [],
+        "data": {
+            "scan": {"run_id": 1, "generated_at": now.isoformat(), "error_count": 0},
+            "price_session": "2026-11-25",
+            "target_session": "2026-11-26",
+            "signals": [{
+                "symbol": "COMI",
+                "company": "Commercial International Bank",
+                "feature_session": "2026-11-25",
+                "next_day_score": 80.0,
+                "candidate_rank": 1,
+                "selection_reasons": ["Trend"],
+                "shortlist": None,
+                "plans": {},
+            }],
+            "history": [],
+            "outcomes": {},
+            "validation": {},
+            "paper": {},
+            "disclosures": {},
+            "charts": {},
+            "research": {},
+        },
+    }
+    decoded = decode(json.dumps(legacy).encode("utf-8"), now)
+    flat = dict(decoded["data"])
+    page = ResearchPage()
+    page.update_snapshot(flat)
+    assert page._maturity_table.rowCount() == 0
+    assert "unavailable" in page._maturity_summary.text().lower()
 
 
 def test_corrupt_cache_rejected_and_cloud_failure_surfaces_error(authorized_env, tmp_path, monkeypatch):

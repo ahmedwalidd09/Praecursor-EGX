@@ -42,7 +42,9 @@ def main():
         audit_data(conn,now)
         resolve_shadows(conn,now)
         frame = measurement_samples(conn)
-        report = (build_weekly if args.dry_run else freeze_weekly)(conn,frame,end,now)
+        report = (build_weekly if args.dry_run else freeze_weekly)(
+            conn, frame, end, now, validation_dir=ROOT / "reports"
+        )
         message = format_weekly(report)
         output = ROOT / "reports"
         output.mkdir(exist_ok=True)

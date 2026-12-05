@@ -11,6 +11,7 @@ from datetime import date
 from praecursor.reporting.prediction_history import prediction_history
 from praecursor.analysis.paper_portfolio import paper_summary
 from praecursor.collectors.egx_disclosures import disclosure_summary
+from praecursor.analysis.maturity_gates import compute_maturity_gate_progress, count_ml_mature_sessions
 from praecursor.analysis.research import research_summary
 
 ROOT=Path(__file__).resolve().parents[3]
@@ -96,6 +97,22 @@ def overview(database=DATABASE, *, run_id=None, validation_dir=ROOT / "reports",
                 target_hit_rate=sum(r["next_day_hit"] for r in known)/len(known) if known else None,
                 executable_trades=len(traded),trade_win_rate=sum(r["next_day_trade_hit"] for r in traded)/len(traded) if traded else None,
                 uncertain=sum(r["next_day_status"] in ("ambiguous_barrier_order","missing_or_conflicting_candle","corporate_action_review","no_recorded_stop") for r in rows))
+            verified_through = conn.execute("SELECT max(resolved_session) FROM verified_outcomes").fetchone()[0]
+        else:
+            verified_through = None
+        ml_counts = count_ml_mature_sessions(conn)
+        feature_sess = result["signals"][0].get("feature_session") if result["signals"] else None
+        anchor = verified_through or result["price_session"] or feature_sess
+        result["research"]["maturity_gates"] = compute_maturity_gate_progress(
+            anchor_session=anchor,
+            indicator_study=result["research"].get("indicator_study"),
+            performance=result["research"].get("performance"),
+            shadow_experiments=result["research"].get("shadow_experiments"),
+            adaptive_levels=result["research"].get("adaptive_levels"),
+            disclosure_study=result["research"].get("disclosure_study"),
+            validation=result["validation"],
+            ml_mature_sessions=ml_counts,
+        )
     if result["signals"]:
         feature_session=result["signals"][0].get("feature_session")
         result["target_session"]=next_session(date.fromisoformat(feature_session)).isoformat() if feature_session else None

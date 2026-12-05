@@ -246,6 +246,7 @@ def projection(database, validation_dir, as_of, asset_identity, partial_failures
             adaptive_levels=research.get("adaptive_levels", {}),
             shadow_experiments=research.get("shadow_experiments", []),
             indicator_study=research.get("indicator_study", {}),
+            maturity_gates=research.get("maturity_gates"),
         ),
     )
     return dict(version=VERSION, generated_at=as_of.isoformat(), asset_identity=asset_identity,
@@ -283,6 +284,15 @@ def validate(snapshot, now):
         raise ValueError("Invalid workspace collection")
     if any(not isinstance(data[key], dict) for key in ("outcomes", "validation", "research")):
         raise ValueError("Invalid workspace evidence")
+    maturity_gates = data["research"].get("maturity_gates")
+    if maturity_gates is not None:
+        if not isinstance(maturity_gates, dict):
+            raise ValueError("Invalid workspace maturity gates")
+        gates_list = maturity_gates.get("gates")
+        if gates_list is not None and (
+            not isinstance(gates_list, list) or not all(isinstance(g, dict) for g in gates_list)
+        ):
+            raise ValueError("Invalid workspace maturity gates")
     seen, ranks = set(), []
     for row in signals:
         score = row.get("next_day_score") if isinstance(row, dict) else None
@@ -321,6 +331,11 @@ def validate(snapshot, now):
 
 def reject_constant(value):
     raise ValueError(f"Invalid JSON number {value}")
+
+
+def encode(snapshot):
+    """Serialize a validated workspace snapshot to strict finite UTF-8 JSON bytes."""
+    return json.dumps(snapshot, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
 def decode(payload, now):
@@ -632,7 +647,7 @@ class WorkspaceFeed:
                     self.last_error = "Cloud snapshot did not advance cached sessions"
                     return False
                 stage = "cache_write"
-                payload = json.dumps(state, ensure_ascii=False, allow_nan=False).encode()
+                payload = encode(state)
                 if len(payload) > MAX_BYTES:
                     raise ValueError("Projected workspace exceeds cache limit")
                 atomic_write(self.cache_path, payload)

@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -108,6 +109,35 @@ class ResearchPage(QWidget):
         self._perf_basis_label.setWordWrap(True)
         self._perf_basis_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         perf_layout.addWidget(self._perf_basis_label)
+
+        mg_card = QFrame()
+        mg_card.setProperty("card", True)
+        mg_card.setMinimumWidth(0)
+        mg_layout = QVBoxLayout(mg_card)
+        mg_layout.setContentsMargins(12, 10, 12, 10)
+        mg_layout.setSpacing(8)
+        mg_title = QLabel("Maturity Gate Progress")
+        mg_title.setProperty("role", "sectionTitle")
+        mg_title.setWordWrap(True)
+        mg_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        mg_layout.addWidget(mg_title)
+        self._maturity_summary = QLabel("Maturity gate progress waiting for snapshot...")
+        self._maturity_summary.setProperty("role", "secondary")
+        self._maturity_summary.setWordWrap(True)
+        self._maturity_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        mg_layout.addWidget(self._maturity_summary)
+        self._maturity_table = QTableWidget(0, 6)
+        self._maturity_table.setHorizontalHeaderLabels(
+            ["Gate", "Progress", "Status", "Remaining", "Earliest Unlock", "Scope / Notes"]
+        )
+        self._maturity_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self._maturity_table.verticalHeader().setVisible(False)
+        self._maturity_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._maturity_table.setMinimumWidth(0)
+        self._maturity_table.setMinimumHeight(185)
+        self._maturity_table.setAccessibleName("Maturity gate progress table")
+        mg_layout.addWidget(self._maturity_table)
+        perf_layout.addWidget(mg_card)
 
         self._policy_table = QTableWidget(0, 7)
         self._policy_table.setHorizontalHeaderLabels(
@@ -281,6 +311,80 @@ class ResearchPage(QWidget):
             f"trades={paper.get('trades') if paper.get('trades') is not None else '—'}, net={fmt_pct(paper.get('net_return_pct'), 2)})\n"
             f"Limitations: {perf.get('limitations') or '—'} · Research updated: {research.get('updated_at') or '—'}"
         )
+
+        mg = research.get("maturity_gates")
+        if not isinstance(mg, dict) or not isinstance(mg.get("gates"), list):
+            self._maturity_summary.setText(
+                "Maturity gate progress unavailable in this snapshot (older snapshot or missing saved records)."
+            )
+            self._maturity_table.setRowCount(0)
+        else:
+            anchor_txt = mg.get("anchor_session") or "unresolved"
+            cal_txt = mg.get("calendar_verified_through") or "unresolved"
+            self._maturity_summary.setText(
+                f"Anchor session: {anchor_txt} · EGX closures verified through: {cal_txt} · "
+                "Calendar projection assumes 1 mature/resolved session per Sun–Thu trading day; "
+                "55 scoring components and FEATURE_VERSION=3 remain frozen."
+            )
+            gate_rows = [g for g in mg["gates"] if isinstance(g, dict)]
+            status_map = {
+                "met": "Met",
+                "accumulating": "Accumulating",
+                "blocked": "Blocked",
+                "unresolved": "Unresolved",
+            }
+            self._maturity_table.setRowCount(len(gate_rows))
+            for r_idx, gate in enumerate(gate_rows):
+                cur = gate.get("current")
+                thr = gate.get("threshold")
+                if cur is None or not isinstance(thr, int) or thr <= 0:
+                    prog_txt = f"— / {thr if thr is not None else '—'}"
+                else:
+                    pct_val = min(100.0, (float(cur) / float(thr)) * 100.0)
+                    prog_txt = f"{cur}/{thr} ({pct_val:.0f}%)"
+                sec_thr = gate.get("secondary_threshold")
+                if sec_thr is not None:
+                    sec_cur = gate.get("secondary_current")
+                    sec_txt = str(sec_cur) if sec_cur is not None else "—"
+                    prog_txt = f"{prog_txt} · {sec_txt}/{sec_thr} splits"
+
+                raw_status = str(gate.get("status") or "unresolved")
+                status_txt = status_map.get(raw_status, raw_status.capitalize())
+
+                rem = gate.get("remaining_sessions")
+                if rem is None:
+                    rem_txt = "Unresolved"
+                elif rem == 0:
+                    rem_txt = "0"
+                else:
+                    rem_txt = f"{rem} EGX sess."
+
+                proj_status = gate.get("projection_status")
+                earliest = gate.get("earliest_unlock_date")
+                if proj_status == "unlocked":
+                    unlock_txt = "Unlocked"
+                elif earliest:
+                    star = "*" if gate.get("exceeds_verified_calendar") else ""
+                    unlock_txt = f">= {earliest}{star}"
+                else:
+                    unlock_txt = "Unresolved"
+
+                scope = gate.get("policy_or_scope")
+                note = gate.get("projection_note")
+                notes_txt = f"{scope} · {note}" if scope and note else str(scope or note or "—")
+
+                vals = [
+                    str(gate.get("label") or gate.get("id") or "—"),
+                    prog_txt,
+                    status_txt,
+                    rem_txt,
+                    unlock_txt,
+                    notes_txt,
+                ]
+                for c_idx, txt in enumerate(vals):
+                    cell = QTableWidgetItem(txt)
+                    cell.setToolTip(txt)
+                    self._maturity_table.setItem(r_idx, c_idx, cell)
 
         by_pol = perf.get("by_selection_policy") or {}
         if not by_pol and perf:

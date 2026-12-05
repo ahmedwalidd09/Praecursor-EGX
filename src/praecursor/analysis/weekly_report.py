@@ -3,7 +3,9 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from pathlib import Path
 
+from praecursor.analysis.maturity_gates import compute_maturity_gate_progress, count_ml_mature_sessions
 from praecursor.analysis.outcomes import outcome_category, LABEL_VERSION
 from praecursor.analysis.research import frozen_evidence
 from praecursor.analysis.paper_portfolio import paper_summary
@@ -26,7 +28,21 @@ def completed_week(now=None):
     return today-timedelta(days=(today.weekday()-3)%7)
 
 
-def build_weekly(conn, frame, end, now=None):
+def _load_validation(validation, validation_dir):
+    if validation is not None:
+        return validation
+    if validation_dir is None:
+        return None
+    base = Path(validation_dir)
+    loaded = {}
+    for horizon in ("next_day", "swing"):
+        path = base / f"{horizon}_validation.json"
+        if path.is_file():
+            loaded[horizon] = json.loads(path.read_text(encoding="utf-8"))
+    return loaded or None
+
+
+def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None):
     now = now or datetime.now(timezone.utc)
     start = end-timedelta(days=4)
     week = frame[frame.session.between(start.isoformat(),end.isoformat())]
@@ -48,30 +64,44 @@ def build_weekly(conn, frame, end, now=None):
     disclosure = disclosure_study_summary(conn)
     adaptive = adaptive_summary(conn)
     indicator_study = run_indicator_study_conn(conn)
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='shadow_experiments'").fetchone():
+    cumulative_evidence = frozen_evidence(frame)
+    has_shadow_table = bool(conn.execute("SELECT 1 FROM sqlite_master WHERE name='shadow_experiments'").fetchone())
+    if has_shadow_table:
         experiments = [dict(name=r["name"],status=r["status"],
             resolved_sessions=conn.execute("SELECT count(*) FROM shadow_sessions WHERE name=? AND result IS NOT NULL",(r["name"],)).fetchone()[0])
             for r in conn.execute("SELECT name,status FROM shadow_experiments ORDER BY registered_at")]
+    validation_payload = _load_validation(validation, validation_dir)
+    ml_counts = count_ml_mature_sessions(conn)
+    maturity_gates = compute_maturity_gate_progress(
+        anchor_session=end.isoformat(),
+        indicator_study=indicator_study,
+        performance=cumulative_evidence,
+        shadow_experiments=experiments if has_shadow_table else None,
+        adaptive_levels=adaptive,
+        disclosure_study=disclosure,
+        validation=validation_payload,
+        ml_mature_sessions=ml_counts,
+    )
     return dict(week_start=start.isoformat(),week_end=end.isoformat(),created_at=now.isoformat(),
         protocol=PROTOCOL, predictions=len(rows), sessions=int(picks.session.nunique()),
         target_hits=sum(r["target"]=="hit" for r in rows),target_misses=sum(r["target"]=="miss" for r in rows),
         categories={key:categories[key] for key in ("profitable","loss","breakeven","not_filled","ambiguous","unresolved")},
-        performance=frozen_evidence(week), cumulative_evidence=frozen_evidence(frame),
+        performance=frozen_evidence(week), cumulative_evidence=cumulative_evidence,
         paper=dict(weekly_pnl_egp=sum(d["pnl"] for d in curve),resolved_weekly_sessions=len(curve),
                    equity=paper["equity"],max_drawdown_pct=paper["max_drawdown_pct"],
                    pending_sessions=paper.get("pending_sessions",0),basis="Hypothetical daily-bar fills; cumulative drawdown"),
         data_quality={key:quality.get(key) for key in ("checked_at","expected_session","coverage_pct","market_wide_data_gap","stale_or_missing","conflicting_or_invalid","unknown_or_conflicting_currency","review_queue","calendar_status")},
         predictions_detail=rows, experiments=experiments, disclosure_study=disclosure, adaptive_levels=adaptive,
-        indicator_study=indicator_study,
+        indicator_study=indicator_study, maturity_gates=maturity_gates,
         definitions="Hit/miss = target touched/not touched. Trade profit is net of assumed costs. Ambiguous barrier order is separate; its return is a conservative stop-first scenario. Unfilled is cash; unresolved is not a loss.")
 
 
-def freeze_weekly(conn, frame, end, now=None):
+def freeze_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None):
     conn.executescript(SCHEMA)
     existing = conn.execute("SELECT payload FROM weekly_reports WHERE week_end=?",(end.isoformat(),)).fetchone()
     if existing:
         return json.loads(existing[0])
-    report = build_weekly(conn,frame,end,now)
+    report = build_weekly(conn,frame,end,now,validation=validation,validation_dir=validation_dir)
     digest = hashlib.sha256(json.dumps(PROTOCOL,sort_keys=True).encode()).hexdigest()[:16]
     report["protocol_hash"] = digest
     conn.execute("INSERT INTO weekly_reports(week_end,created_at,protocol_hash,payload) VALUES (?,?,?,?)",
@@ -116,4 +146,35 @@ def format_weekly(report):
             f"{ind.get('status')} ({ind.get('mature_sessions', 0)}/{ind.get('minimum_mature_sessions', 40)} "
             f"mature {ind.get('active_selection_policy', '')} sessions); active weights unchanged."
         )
+    if (mg := report.get("maturity_gates")) and isinstance(mg, dict) and mg.get("gates"):
+        anchor_txt = mg.get("anchor_session") or "unresolved"
+        cal_txt = mg.get("calendar_verified_through") or "unresolved"
+        gate_lines = [
+            f"Maturity gates (anchor {anchor_txt}; calendar projection assumes 1 session/EGX trading day, closures verified through {cal_txt}):"
+        ]
+        any_beyond = False
+        for g in mg["gates"]:
+            if not isinstance(g, dict):
+                continue
+            cur = g.get("current")
+            thr = g.get("threshold")
+            prog = f"{cur}/{thr}" if cur is not None else f"unresolved/{thr}"
+            if g.get("secondary_threshold") is not None:
+                sec_cur = g.get("secondary_current")
+                prog = f"{prog} (+{sec_cur if sec_cur is not None else 'unresolved'}/{g['secondary_threshold']} splits)"
+            rem = g.get("remaining_sessions")
+            rem_txt = "unresolved" if rem is None else (f"{rem} left" if rem > 0 else "0 left")
+            if g.get("projection_status") == "unlocked":
+                unlock_txt = "unlocked"
+            elif g.get("earliest_unlock_date"):
+                star = "*" if g.get("exceeds_verified_calendar") else ""
+                if star:
+                    any_beyond = True
+                unlock_txt = f"earliest >= {g['earliest_unlock_date']}{star}"
+            else:
+                unlock_txt = "unlock unresolved"
+            gate_lines.append(f"- {g.get('label', g.get('id'))}: {prog} ({g.get('status', 'unresolved')}, {rem_txt}, {unlock_txt})")
+        if any_beyond:
+            gate_lines.append("*Extends beyond verified market closures; unannounced holidays may shift unlock.")
+        lines.append("\n".join(gate_lines))
     return "\n\n".join(lines)

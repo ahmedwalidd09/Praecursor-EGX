@@ -96,6 +96,22 @@ def next_session(day: date):
     return day
 
 
+def add_sessions(anchor: date, count: int, *, closures: frozenset[str] | None = None) -> date:
+    """Advance an anchor date by ``count`` EGX Sun-Thu trading sessions, skipping closures."""
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise ValueError(f"count must be a non-negative integer, got {count!r}")
+    if count == 0:
+        return anchor
+    active_closures = load_market_closures() if closures is None else closures
+    day = anchor
+    remaining = count
+    while remaining > 0:
+        day += timedelta(days=1)
+        if day.weekday() not in (4, 5) and day.isoformat() not in active_closures:
+            remaining -= 1
+    return day
+
+
 def session_horizon(feature_session: str, length: int):
     """Configured session dates after a saved feature date, in order."""
     day = date.fromisoformat(feature_session)

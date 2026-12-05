@@ -648,3 +648,99 @@ def test_workspace_cancelled_during_snapshot_download_does_not_fallback(tmp_path
     assert downloaded == [workspace.SNAPSHOT_ASSET]
     assert view["source_mode"] == "Unavailable"
     assert view["sync_error_stage"] == "cancelled"
+
+
+def test_add_sessions_skips_weekends_and_closures():
+    from datetime import date
+    from praecursor.core.sessions import add_sessions
+
+    closures = frozenset({"2026-12-07"})  # Monday holiday
+    anchor = date(2026, 12, 3)  # Thursday
+    assert add_sessions(anchor, 0, closures=closures) == anchor
+    # +1 skips Fri/Sat -> Sun 2026-12-06; +2 skips Mon 2026-12-07 -> Tue 2026-12-08
+    assert add_sessions(anchor, 1, closures=closures) == date(2026, 12, 6)
+    assert add_sessions(anchor, 2, closures=closures) == date(2026, 12, 8)
+    with pytest.raises(ValueError):
+        add_sessions(anchor, -1, closures=closures)
+    with pytest.raises(ValueError):
+        add_sessions(anchor, True, closures=closures)
+
+
+def test_compute_maturity_gate_progress_states_and_projections():
+    from praecursor.analysis.maturity_gates import compute_maturity_gate_progress
+
+    closures = frozenset({"2026-12-07"})
+    meta = {"verified_through": "2026-12-31"}
+
+    # 1. Missing inputs stay explicitly unresolved (no fabricated zeros)
+    unresolved = compute_maturity_gate_progress(
+        anchor_session=None,
+        closures=closures,
+        closure_metadata=meta,
+    )
+    assert len(unresolved["gates"]) == 5
+    assert all(g["status"] == "unresolved" for g in unresolved["gates"])
+    assert all(g["current"] is None for g in unresolved["gates"])
+    assert all(g["earliest_unlock_date"] is None for g in unresolved["gates"])
+
+    # 2. Populated accumulating, met, and blocked states with EGX holiday projection
+    progress = compute_maturity_gate_progress(
+        anchor_session="2026-12-03",
+        indicator_study={"mature_sessions": 38, "minimum_mature_sessions": 40, "status": "insufficient_history", "active_selection_policy": "verified-egp-v1"},
+        shadow_experiments=[{"name": "liquidity_1m_v1", "status": "collecting", "resolved_sessions": 60}],
+        adaptive_levels={"horizons": [{"horizon": 1, "paired_sessions": 59, "awaiting_resolution": 1}, {"horizon": 20, "paired_sessions": 10}]},
+        disclosure_study={"resolved": 58, "pairs": 59, "minimum_pairs": 60, "sessions": 59, "coverage": {"paired": 59}},
+        validation={"next_day": {"rolling_validation": {"status": "not_run", "passed": False, "folds": []}}},
+        ml_mature_sessions={"eligible_sessions": 141, "next_day": 140, "swing": 121},
+        closures=closures,
+        closure_metadata=meta,
+    )
+    by_id = {g["id"]: g for g in progress["gates"]}
+    # 38/40 -> 2 EGX sessions after 2026-12-03 (skipping Fri/Sat + Mon 2026-12-07 holiday) = 2026-12-08
+    assert by_id["indicator_study_holdout"]["remaining_sessions"] == 2
+    assert by_id["indicator_study_holdout"]["earliest_unlock_date"] == "2026-12-08"
+    assert by_id["indicator_study_holdout"]["status"] == "accumulating"
+    assert by_id["filter_shadow_trials"]["status"] == "met"
+    assert by_id["filter_shadow_trials"]["projection_status"] == "unlocked"
+    assert by_id["adaptive_levels_shadow"]["remaining_sessions"] == 1
+    assert by_id["adaptive_levels_shadow"]["earliest_unlock_date"] == "2026-12-06"
+    assert by_id["disclosure_study"]["remaining_sessions"] == 2
+    assert by_id["disclosure_study"]["earliest_unlock_date"] == "2026-12-08"
+    assert by_id["ml_challenger_promotion"]["status"] == "blocked"
+    assert by_id["ml_challenger_promotion"]["remaining_sessions"] == 0
+    assert by_id["ml_challenger_promotion"]["secondary_current"] == 0
+    assert by_id["ml_challenger_promotion"]["secondary_threshold"] == 3
+
+
+def test_projection_includes_maturity_gates_and_backward_compat_validation(tmp_path):
+    db_path = tmp_path / "engine.db"
+    build_test_db(db_path)
+    val_dir = tmp_path / "val"
+    val_dir.mkdir()
+    projected = workspace.projection(db_path, val_dir, NOW, "asset-maturity-1")
+    payload = workspace.encode(projected)
+    decoded = workspace.decode(payload, NOW)
+    mg = decoded["data"]["research"].get("maturity_gates")
+    assert isinstance(mg, dict)
+    assert [g["id"] for g in mg["gates"]] == [
+        "indicator_study_holdout",
+        "filter_shadow_trials",
+        "adaptive_levels_shadow",
+        "disclosure_study",
+        "ml_challenger_promotion",
+    ]
+
+    # Older v1 snapshot omitting maturity_gates must still decode cleanly
+    legacy = saved()
+    legacy["data"]["research"].pop("maturity_gates", None)
+    assert workspace.decode(workspace.encode(legacy), NOW)["data"]["research"] == {}
+
+    # Malformed maturity_gates or non-finite values inside maturity_gates are rejected
+    bad_type = saved()
+    bad_type["data"]["research"]["maturity_gates"] = ["not-a-dict"]
+    with pytest.raises(ValueError, match="maturity gates"):
+        workspace.decode(workspace.encode(bad_type), NOW)
+
+    bad_nan = payload.replace(b'"threshold":40', b'"threshold":NaN')
+    with pytest.raises(ValueError, match="Invalid JSON number"):
+        workspace.decode(bad_nan, NOW)

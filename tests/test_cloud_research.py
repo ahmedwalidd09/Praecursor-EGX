@@ -343,3 +343,33 @@ def test_swing_keeps_the_configured_twenty_session_boundary(holiday, monkeypatch
         conn.execute("UPDATE source_prices SET high=120 WHERE trade_date=?", (missing.isoformat(),))
         verified_history.resolve_history(conn, dates[-1].isoformat())
         assert dict(conn.execute("SELECT * FROM verified_outcomes").fetchone()) == original
+
+
+def test_weekly_report_includes_maturity_gates_and_preserves_legacy_formatting():
+    with connection() as conn:
+        audit_data(conn, NOW, [])
+        frame = weekly_frame()
+        report = build_weekly(conn, frame, date(2026, 11, 12), NOW)
+        mg = report["maturity_gates"]
+        assert mg["anchor_session"] == "2026-11-12"
+        assert len(mg["gates"]) == 5
+        by_id = {g["id"]: g for g in mg["gates"]}
+        # Missing shadow_experiments / adaptive_level_trials / disclosure_study_sessions / ML signals remain unresolved
+        assert by_id["filter_shadow_trials"]["status"] == "unresolved"
+        assert by_id["filter_shadow_trials"]["current"] is None
+        assert by_id["adaptive_levels_shadow"]["status"] == "unresolved"
+        assert by_id["disclosure_study"]["status"] == "unresolved"
+        assert by_id["ml_challenger_promotion"]["status"] == "unresolved"
+        text = format_weekly(report)
+        assert "Maturity gates (anchor 2026-11-12; calendar projection" in text
+        assert "Indicator Study Holdout" in text
+        assert "ML Challenger Promotion" in text
+        assert len(text) < 4096
+        json.dumps(report, allow_nan=False)
+
+        # Older frozen weekly reports without maturity_gates continue formatting cleanly
+        legacy = dict(report)
+        legacy.pop("maturity_gates")
+        legacy_text = format_weekly(legacy)
+        assert "Maturity gates (" not in legacy_text
+        assert "not EGX30" in legacy_text

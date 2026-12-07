@@ -51,6 +51,7 @@ class WorkspaceController(QObject):
     newsLoaded = Signal(dict)
     operationsLoaded = Signal(dict)
     updatesChecked = Signal(dict)
+    patTested = Signal(dict)
     scanStatusUpdated = Signal(dict)
     scanCompleted = Signal(dict)
     refreshStateChanged = Signal(bool, str)
@@ -82,6 +83,7 @@ class WorkspaceController(QObject):
             "news": 0,
             "operations": 0,
             "updates": 0,
+            "pat_test": 0,
             "scan_dispatch": 0,
             "scan_poll": 0,
         }
@@ -90,6 +92,7 @@ class WorkspaceController(QObject):
             "news": False,
             "operations": False,
             "updates": False,
+            "pat_test": False,
             "scan_dispatch": False,
             "scan_poll": False,
         }
@@ -98,6 +101,7 @@ class WorkspaceController(QObject):
             "news": False,
             "operations": False,
             "updates": False,
+            "pat_test": False,
             "scan_dispatch": False,
             "scan_poll": False,
         }
@@ -165,6 +169,13 @@ class WorkspaceController(QObject):
         if not self._closing and hasattr(self.update_service, "reset_cancel"):
             self.update_service.reset_cancel()
         self._start_task("updates", False, self.update_service.check_for_updates, quiet=True)
+
+    def test_dispatch_pat(self) -> None:
+        if self._closing:
+            return
+        if hasattr(self.scan_launcher_service, "reset_cancel"):
+            self.scan_launcher_service.reset_cancel()
+        self._start_task("pat_test", False, self.scan_launcher_service.test_pat, quiet=True)
 
     def fire_cloud_scan(self, *, dry_run: bool = False) -> None:
         if self._closing:
@@ -259,6 +270,8 @@ class WorkspaceController(QObject):
                 self.operationsLoaded.emit(payload)
             elif kind == "updates":
                 self.updatesChecked.emit(payload)
+            elif kind == "pat_test":
+                self.patTested.emit(payload)
             elif kind == "scan_dispatch":
                 self._handle_scan_dispatch_result(payload)
             elif kind == "scan_poll":
@@ -348,6 +361,14 @@ class WorkspaceController(QObject):
                         "published_at": None,
                         "status_text": OFFLINE_STATUS_TEXT,
                         "detail": redact_secrets(error_text),
+                    }
+                )
+            elif kind == "pat_test":
+                self.patTested.emit(
+                    {
+                        "ok": False,
+                        "status": "error",
+                        "message": redact_secrets(error_text),
                     }
                 )
             elif kind in ("scan_dispatch", "scan_poll"):

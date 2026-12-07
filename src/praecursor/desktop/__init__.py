@@ -18,4 +18,4 @@ def app_version() -> str:
     try:
         return metadata.version("praecursor")
     except metadata.PackageNotFoundError:
-        return "0.6.0"
+        return "0.7.0"

@@ -152,6 +152,7 @@ class OperationsPage(QWidget):
         util_row1.setContentsMargins(0, 0, 0, 0)
         util_row1.setSpacing(8)
         self.source_badge = SourceBadge("Schedule metadata", variant="neutral")
+        self.source_badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         util_row1.addWidget(self.source_badge)
         util_row1.addStretch(1)
 
@@ -337,7 +338,7 @@ class OperationsPage(QWidget):
             return
         status_text = str(ops.get("status") or "Schedule metadata")
         variant = "silver" if "Live" in status_text else "neutral"
-        self.source_badge.set_badge(status_text, variant=variant)
+        self.source_badge.set_badge(status_text, variant=variant, tooltip=status_text)
         if ops.get("error"):
             self.meta_label.setText(str(ops["error"]))
         else:

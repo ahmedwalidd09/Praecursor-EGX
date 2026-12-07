@@ -467,3 +467,111 @@ def test_controller_polling_auto_refresh_and_clean_shutdown(qt_app, isolated_env
         win.deleteLater()
         qt_app.processEvents()
         assert launcher.cancelled is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DPAPI test")
+def test_scan_launcher_test_pat_and_settings_sync(qt_app, isolated_env, monkeypatch, sample_snapshot):
+    from urllib.error import HTTPError
+    from io import BytesIO
+
+    svc = ScanLauncherService()
+    missing = svc.test_pat()
+    assert missing["ok"] is False
+    assert missing["status"] == "missing"
+
+    secret_pat = "github_pat_11TEST_CHECK_999999999999999999999"
+    svc.save_pat(secret_pat)
+
+    # HTTP 200 workflow GET -> verified, zero plaintext token echoed
+    monkeypatch.setattr(
+        sl_mod,
+        "_open_request",
+        lambda req, timeout=12.0: _FakeHttpResp(200, {"name": "Daily EGX Scan", "state": "active"}),
+    )
+    ok_res = svc.test_pat()
+    assert ok_res["ok"] is True
+    assert ok_res["status"] == "ok"
+    assert secret_pat not in str(ok_res)
+
+    # HTTP 401 -> unauthorized
+    def _raise_401(req, timeout=12.0):
+        raise HTTPError(req.full_url, 401, "Unauthorized", {}, BytesIO(b"{}"))
+
+    monkeypatch.setattr(sl_mod, "_open_request", _raise_401)
+    unauth = svc.test_pat()
+    assert unauth["ok"] is False
+    assert unauth["status"] == "unauthorized"
+    assert secret_pat not in str(unauth)
+
+    # Network error containing secret -> redacted
+    def _raise_err(req, timeout=12.0):
+        raise OSError(f"Network error with Bearer {secret_pat}")
+
+    monkeypatch.setattr(sl_mod, "_open_request", _raise_err)
+    net_err = svc.test_pat()
+    assert net_err["ok"] is False
+    assert secret_pat not in str(net_err)
+
+    # MainWindow + SettingsPage + OperationsPage PAT save/test/clear zero-echo sync
+    monkeypatch.setattr(
+        sl_mod,
+        "_open_request",
+        lambda req, timeout=12.0: _FakeHttpResp(200, {"name": "Daily EGX Scan", "state": "active"}),
+    )
+    svc.clear_pat()
+    settings, _ = load_settings()
+    apply_theme(qt_app)
+
+    class _NoopWS:
+        def read_cached_only(self):
+            return sample_snapshot
+
+        def fetch_snapshot(self, force=False):
+            return sample_snapshot
+
+        def clear_cache(self):
+            pass
+
+    class _NoopNews:
+        cache_path = isolated_env / "cache" / "news.json"
+
+        def read_cached_only(self):
+            return None
+
+        def fetch_news(self, force=False):
+            return {"status": "ok", "items": []}
+
+        def clear_cache(self):
+            pass
+
+    ctrl = WorkspaceController(_NoopWS(), _NoopNews(), scan_launcher_service=svc)
+    win = MainWindow(settings, ctrl)
+    try:
+        sp = win._pages["settings"]
+        op = win._pages["operations"]
+        assert svc.has_pat() is False
+        assert op.launch_console._pat_configured is False
+
+        sp.pat_input.setText(secret_pat)
+        sp.pat_save_btn.click()
+        qt_app.processEvents()
+        assert sp.pat_input.text() == ""
+        assert svc.has_pat() is True
+        assert op.launch_console._pat_configured is True
+        assert sp.pat_test_btn.isEnabled() is True
+
+        sp.pat_test_btn.click()
+        ctrl._pool.waitForDone(1500)
+        qt_app.processEvents()
+        assert "VERIFIED" in sp.pat_status_label.text()
+        assert secret_pat not in sp.pat_status_label.text()
+
+        sp.pat_clear_btn.click()
+        qt_app.processEvents()
+        assert svc.has_pat() is False
+        assert op.launch_console._pat_configured is False
+    finally:
+        win.close()
+        ctrl.shutdown(timeout_ms=1000)
+        win.deleteLater()
+        qt_app.processEvents()

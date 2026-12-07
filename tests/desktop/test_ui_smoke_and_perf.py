@@ -55,7 +55,7 @@ def test_full_workspaces_render_capture_and_performance(qt_app, isolated_env, sa
     qt_app.processEvents()
     assert win.rail.is_collapsed() is True
 
-    for compact_route in ("overview", "candidates", "history", "settings", "research"):
+    for compact_route in ("overview", "candidates", "history", "research", "news", "operations", "settings"):
         t_sw = perf_counter()
         win.navigate_to(compact_route)
         qt_app.processEvents()
@@ -65,6 +65,9 @@ def test_full_workspaces_render_capture_and_performance(qt_app, isolated_env, sa
             for tab_idx in range(page.tabs.count()):
                 page.tabs.setCurrentIndex(tab_idx)
                 qt_app.processEvents()
+                for sc in page.findChildren(QScrollArea):
+                    if sc.widget() is not None and sc.isVisible():
+                        assert sc.widget().width() <= sc.viewport().width()
         if compact_route == "candidates":
             assert all(s > 0 for s in page.splitter.sizes())
             assert win.grab().save(str(out_dir / "candidates_compact.png"), "PNG")

@@ -192,3 +192,78 @@ def test_animated_chevrons_and_wireframes_pause_when_hidden_minimized_or_reduced
         host.close()
         host.deleteLater()
         qt_app.processEvents()
+
+
+def test_part4_fui_widgets_and_pages_monochrome_plus_settings_propagation(qt_app, isolated_env, sample_snapshot, sample_news):
+    from praecursor.desktop.controllers.workspace import WorkspaceController
+    from praecursor.desktop.main_window import MainWindow
+    from praecursor.desktop.services.settings import load_settings
+    from praecursor.desktop.theme import apply_theme
+    from praecursor.desktop.widgets.access_dialog import AccessGateDialog
+    from praecursor.desktop.widgets.command_palette import CommandPalette
+    from praecursor.desktop.widgets.state_panel import StatePanel
+
+    panel = StatePanel("OFFLINE SNAPSHOT", "Using validated local cache.", action_label="Retry Sync")
+    panel.resize(420, 160)
+    panel.show()
+    qt_app.processEvents()
+    try:
+        _assert_monochrome_pixmap(panel)
+    finally:
+        panel.close()
+        panel.deleteLater()
+
+    palette = CommandPalette()
+    palette.populate(sample_snapshot["signals"])
+    palette.resize(560, 400)
+    palette.show()
+    qt_app.processEvents()
+    try:
+        _assert_monochrome_pixmap(palette)
+        assert palette.results_list.count() > 0
+    finally:
+        palette.close()
+        palette.deleteLater()
+
+    dlg = AccessGateDialog(license_path=isolated_env / "settings" / "whitelist.lic")
+    dlg.show()
+    qt_app.processEvents()
+    try:
+        assert dlg.windowTitle() == "Praecursor — Device Authorization"
+        _assert_monochrome_pixmap(dlg)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    settings, _ = load_settings()
+    settings.reduced_motion = False
+    settings.chart_theme = "tactical_dark"
+    apply_theme(qt_app)
+    ctrl = WorkspaceController()
+    win = MainWindow(settings, ctrl)
+    ctrl.workspaceLoaded.emit(sample_snapshot)
+    ctrl.newsLoaded.emit(sample_news)
+    win.resize(1360, 860)
+    win.show()
+    qt_app.processEvents()
+    try:
+        for route_id in ("research", "news", "settings"):
+            win.navigate_to(route_id)
+            qt_app.processEvents()
+            _assert_monochrome_pixmap(win._pages[route_id])
+
+        # SettingsPage reduced_motion + chart_theme propagate live across the workbench
+        sp = win._pages["settings"]
+        sp.reduced_motion_check.setChecked(True)
+        sp.chart_theme_combo.setCurrentIndex(1)  # Paper Silver (#E5E5E5)
+        qt_app.processEvents()
+        assert win.settings.reduced_motion is True
+        assert win.settings.chart_theme == "paper_light"
+        assert win._pages["research"].terrain_mesh.is_animating() is False
+        assert win._pages["candidates"].chart.chart_theme() == "paper_light"
+        assert win._pages["history"].chart.chart_theme() == "paper_light"
+    finally:
+        win.close()
+        ctrl.shutdown(timeout_ms=1000)
+        win.deleteLater()
+        qt_app.processEvents()

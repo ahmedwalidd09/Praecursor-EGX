@@ -14,7 +14,7 @@
 - Install Windows shortcuts: `powershell -ExecutionPolicy Bypass -File .\tools\install_desktop.ps1`
 
 ## Non-Negotiable Architecture & Security Boundaries
-- **Native Desktop App (`Praecursor.exe`)**: PySide6 / Qt 6 Widgets with custom `QPainter` `#E5E5E5` candlestick+volume charts and monochrome graphite/silver tokens. Never introduce Chromium, QtWebEngine, local HTTP server launches, PyTorch, XGBoost, or LightGBM into the desktop bundle.
+- **Native Desktop App (`Praecursor.exe`)**: PySide6 / Qt 6 Widgets with custom `QPainter` candlestick+volume charts (Tactical Obsidian `#050505` default + optional Paper Silver `#E5E5E5` mode) and monochrome graphite/silver tokens. Never introduce Chromium, QtWebEngine, local HTTP server launches, PyTorch, XGBoost, or LightGBM into the desktop bundle.
 - **Strict Production Authorization**: Every real desktop launch enforces hardware-signed `%LOCALAPPDATA%\Praecursor\settings\whitelist.lic` (or validated migration from `data\whitelist.lic`). Never reintroduce `PRAECURSOR_BYPASS_GATE`; desktop tests use DI hooks (`access_checker`, `gate_factory`) in `praecursor.desktop.app.main`.
 - **Cloud-First Read-Only Projection**: Desktop reads `db-latest` / `models-latest` under bounded deadlines (`120s`), validates caches through `workspace_snapshot.decode()`, never deserializes remote model pickles, and never mutates local SQLite DBs on launch/refresh.
 - **Research & Data Integrity**:

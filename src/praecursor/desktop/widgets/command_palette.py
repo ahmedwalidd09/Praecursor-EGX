@@ -1,4 +1,4 @@
-"""Quick workspace and action command palette (Ctrl+K)."""
+"""Quick workspace and action command palette (Ctrl+K) in tactical FUI style."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Any
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from praecursor.desktop.navigation import ROUTES
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.fui_primitives import ChamferedFrame, LBracketSelectionDelegate
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,7 @@ class PaletteEntry:
 
 
 class CommandPalette(QDialog):
-    """Lightweight monochrome command palette for jumping to workspaces, symbols, or safe actions."""
+    """Tactical monochrome chamfered command palette for jumping to workspaces, symbols, or safe actions."""
 
     commandChosen = Signal(str, str)
 
@@ -44,31 +45,40 @@ class CommandPalette(QDialog):
         self.setWindowTitle("Quick Switcher")
         self.setModal(True)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
-        self.setMinimumWidth(520)
-        self.setMaximumHeight(420)
+        self.setMinimumWidth(560)
+        self.setMaximumHeight(440)
         self.setAccessibleName("Quick Switcher command palette")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
-        card = QFrame()
-        card.setObjectName("paletteCard")
-        card.setStyleSheet(
-            f"#paletteCard {{ background-color: {COLORS['surface_raised']}; "
-            f"border: 1px solid {COLORS['control_border']}; border-radius: 10px; }}"
+        card = ChamferedFrame(
+            "CMD_PALETTE // QUICK SWITCHER",
+            chamfer=10,
+            header_strip=True,
+            hazard_stripes=True,
+            corner_brackets=True,
+            active=True,
+            header_height=28,
+            fill_color=COLORS["surface_raised"],
+            parent=self,
         )
+        card.setObjectName("paletteCard")
         outer.addWidget(card)
 
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(14, 14, 14, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.setSpacing(8)
 
         header = QHBoxLayout()
-        title = QLabel("Quick Switcher")
-        title.setProperty("role", "sectionTitle")
-        hint = QLabel("Enter to open · Esc to close")
-        hint.setProperty("role", "muted")
-        header.addWidget(title)
+        header.setContentsMargins(0, 0, 0, 0)
+        scope_lbl = QLabel("WORKSPACE // SYMBOL // COMMAND")
+        scope_lbl.setFont(mono_font(11))
+        scope_lbl.setStyleSheet(f"color: {COLORS['text_muted']}; background: transparent;")
+        hint = QLabel("ENTER TO OPEN · ESC TO CLOSE")
+        hint.setFont(mono_font(11))
+        hint.setStyleSheet(f"color: {COLORS['text_secondary']}; background: transparent;")
+        header.addWidget(scope_lbl)
         header.addStretch(1)
         header.addWidget(hint)
         layout.addLayout(header)
@@ -82,21 +92,25 @@ class CommandPalette(QDialog):
 
         self.results_list = QListWidget()
         self.results_list.setAccessibleName("Command palette matches")
+        self.results_list.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.results_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.results_list.setItemDelegate(LBracketSelectionDelegate(parent=self.results_list))
         self.results_list.itemActivated.connect(self._activate_item)
-        layout.addWidget(self.results_list)
+        layout.addWidget(self.results_list, 1)
 
         self._entries: list[PaletteEntry] = []
 
     def populate(self, signals: list[dict[str, Any]] | None = None) -> None:
         entries: list[PaletteEntry] = []
         for route in ROUTES:
+            extra = " arm launch scan missile console" if route.route_id == "operations" else ""
             entries.append(
                 PaletteEntry(
                     kind="route",
                     payload=route.route_id,
                     label=f"Go to {route.label}",
                     hint=route.shortcut,
-                    search_text=f"{route.label} {route.route_id} {route.description}".lower(),
+                    search_text=f"{route.label} {route.route_id} {route.description}{extra}".lower(),
                 )
             )
         entries.extend(

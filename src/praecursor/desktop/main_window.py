@@ -392,6 +392,7 @@ class MainWindow(QMainWindow):
             from praecursor.desktop.pages.overview import OverviewPage
 
             page = OverviewPage(self)
+            page.apply_settings(self.settings)
             page.openCandidateRequested.connect(self.open_candidate_symbol)
             page.openRouteRequested.connect(self.navigate_to)
             return page
@@ -426,7 +427,9 @@ class MainWindow(QMainWindow):
         try:
             from praecursor.desktop.pages.research import ResearchPage
 
-            return ResearchPage(self)
+            page = ResearchPage(self)
+            page.apply_settings(self.settings)
+            return page
         except ImportError:
             return StatePanel("Research", "Initializing Research workspace...")
 
@@ -463,10 +466,17 @@ class MainWindow(QMainWindow):
         try:
             from praecursor.desktop.pages.settings import SettingsPage
 
-            page = SettingsPage(self.settings, self)
+            has_pat = bool(
+                hasattr(self.controller, "scan_launcher_service")
+                and self.controller.scan_launcher_service.has_pat()
+            )
+            page = SettingsPage(self.settings, self, pat_configured=has_pat)
             page.settingsApplied.connect(self._apply_live_settings)
             page.clearCacheRequested.connect(self._clear_caches)
             page.checkUpdatesRequested.connect(self._check_for_updates)
+            page.patSaveRequested.connect(self._save_dispatch_pat)
+            page.patTestRequested.connect(self._test_dispatch_pat)
+            page.patClearRequested.connect(self._clear_dispatch_pat)
             page.statusMessage.connect(self.show_toast)
             return page
         except ImportError:
@@ -477,6 +487,7 @@ class MainWindow(QMainWindow):
         self.controller.newsLoaded.connect(self._on_news_loaded)
         self.controller.operationsLoaded.connect(self._on_operations_loaded)
         self.controller.updatesChecked.connect(self._on_updates_checked)
+        self.controller.patTested.connect(self._on_pat_tested)
         self.controller.scanStatusUpdated.connect(self._on_scan_status_updated)
         self.controller.scanCompleted.connect(self._on_scan_completed)
         self.controller.refreshStateChanged.connect(self._on_refresh_state)
@@ -667,13 +678,32 @@ class MainWindow(QMainWindow):
         ops_page = self._pages.get("operations")
         if ops_page and hasattr(ops_page, "launch_console"):
             ops_page.launch_console.set_pat_configured(True)
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_pat_configured"):
+            settings_page.set_pat_configured(True)
         self.show_toast("GitHub dispatch token encrypted and saved via Windows DPAPI.")
+
+    def _test_dispatch_pat(self) -> None:
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_pat_testing"):
+            settings_page.set_pat_testing(True)
+        self.controller.test_dispatch_pat()
+
+    def _on_pat_tested(self, result: dict[str, Any]) -> None:
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "update_pat_test_status"):
+            settings_page.update_pat_test_status(result)
+        msg = str(result.get("message") or ("PAT verified." if result.get("ok") else "PAT check failed."))
+        self.show_toast(msg, duration_ms=5000)
 
     def _clear_dispatch_pat(self) -> None:
         self.controller.scan_launcher_service.clear_pat()
         ops_page = self._pages.get("operations")
         if ops_page and hasattr(ops_page, "launch_console"):
             ops_page.launch_console.set_pat_configured(False)
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_pat_configured"):
+            settings_page.set_pat_configured(False)
         self.show_toast("Removed stored GitHub dispatch token.")
 
     def _on_scan_elapsed_tick(self) -> None:

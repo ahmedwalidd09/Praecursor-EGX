@@ -75,7 +75,7 @@ class CandidateDetailPanel(ChamferedFrame):
         body = QWidget()
         body.setMinimumWidth(0)
         self._layout = QVBoxLayout(body)
-        self._layout.setContentsMargins(4, 2, 10, 6)
+        self._layout.setContentsMargins(2, 2, 6, 6)
         self._layout.setSpacing(10)
         self.scroll.setWidget(body)
 
@@ -84,7 +84,7 @@ class CandidateDetailPanel(ChamferedFrame):
         sec_a.setMinimumWidth(0)
         sec_a.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
         sec_a_l = QVBoxLayout(sec_a)
-        sec_a_l.setContentsMargins(10, 8, 10, 8)
+        sec_a_l.setContentsMargins(8, 8, 8, 8)
         sec_a_l.setSpacing(6)
 
         head_col = QVBoxLayout()
@@ -147,7 +147,7 @@ class CandidateDetailPanel(ChamferedFrame):
         sec_b.setMinimumWidth(0)
         sec_b.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
         sec_b_l = QVBoxLayout(sec_b)
-        sec_b_l.setContentsMargins(10, 8, 10, 8)
+        sec_b_l.setContentsMargins(8, 8, 8, 8)
         sec_b_l.setSpacing(6)
 
         self.terrain_mesh = Wireframe3DWidget("terrain_mesh", parent=sec_b)
@@ -204,7 +204,7 @@ class CandidateDetailPanel(ChamferedFrame):
         sec_c.setMinimumWidth(0)
         sec_c.setStyleSheet(f"background-color: {COLORS['surface_raised']}; border: 1px solid {COLORS['divider']};")
         sec_c_l = QVBoxLayout(sec_c)
-        sec_c_l.setContentsMargins(10, 8, 10, 8)
+        sec_c_l.setContentsMargins(8, 8, 8, 8)
         sec_c_l.setSpacing(6)
 
         self.scores_title = QLabel("Scores & Model Calibration")
@@ -226,6 +226,8 @@ class CandidateDetailPanel(ChamferedFrame):
             m_row.setSpacing(6)
             m_cap = QLabel(label)
             m_cap.setFont(mono_font(10, weight=QFont.Weight.Bold))
+            m_cap.setMinimumWidth(0)
+            m_cap.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             m_cap.setStyleSheet(f"color: {COLORS['text_secondary']}; border: none; background: transparent;")
             m_val = QLabel("—")
             m_val.setFont(mono_font(10))

@@ -18,13 +18,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
 from praecursor.desktop.resources.icons import app_icon, nav_icon, nav_icon_size
 from praecursor.desktop.services.settings import repo_root_if_present, settings_dir
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.fui_primitives import ChamferedFrame, HazardBadge
+from praecursor.desktop.widgets.source_badge import SourceBadge
 from praecursor.security.access_gate import (
     check_telegram_approval,
     get_machine_fingerprint,
@@ -94,7 +97,7 @@ def check_desktop_access(license_path: Path | None = None) -> bool:
 
 
 class AccessGateDialog(QDialog):
-    """Native monochrome authorization gate when running on an unverified machine."""
+    """Sample 3 monochrome hardware authorization terminal when running on an unverified machine."""
 
     def __init__(self, parent: QWidget | None = None, *, license_path: Path | None = None) -> None:
         super().__init__(parent)
@@ -110,27 +113,34 @@ class AccessGateDialog(QDialog):
         self.setWindowTitle("Praecursor — Device Authorization")
         self.setWindowIcon(app_icon())
         self.setModal(True)
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(520)
         self.setAccessibleName("Praecursor Device Authorization")
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(20, 20, 20, 20)
-        root.setSpacing(12)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(10)
 
-        card = QFrame()
-        card.setProperty("card", True)
+        card = ChamferedFrame(
+            "PRAECURSOR // DEVICE AUTHORIZATION TERMINAL",
+            chamfer=12,
+            header_strip=True,
+            hazard_stripes=True,
+            corner_brackets=True,
+            active=True,
+            header_height=28,
+            fill_color=COLORS["surface"],
+            parent=self,
+        )
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 18, 20, 18)
+        card_layout.setContentsMargins(4, 4, 4, 4)
         card_layout.setSpacing(10)
 
-        header = QHBoxLayout()
-        icon_lbl = QLabel()
-        icon_lbl.setPixmap(nav_icon("lock", COLORS["silver"], 20).pixmap(20, 20))
-        title = QLabel("Device Authorization Required")
-        title.setProperty("role", "sectionTitle")
-        header.addWidget(icon_lbl)
-        header.addWidget(title, 1)
-        card_layout.addLayout(header)
+        self.hazard_banner = HazardBadge(
+            "ACCESS RESTRICTED // HARDWARE LICENSE REQUIRED",
+            "VERIFY WORKSTATION NODE VIA TELEGRAM APPROVAL PIN",
+            show_icon=True,
+        )
+        card_layout.addWidget(self.hazard_banner)
 
         desc = QLabel(
             "This device is not yet authorized to open Praecursor research data. "
@@ -138,10 +148,33 @@ class AccessGateDialog(QDialog):
         )
         desc.setProperty("role", "secondary")
         desc.setWordWrap(True)
+        desc.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         card_layout.addWidget(desc)
 
         node_id = get_short_node_id()
         fp = get_machine_fingerprint()
+        id_box = QFrame()
+        id_box.setObjectName("accessNodeBox")
+        id_box.setStyleSheet(
+            f"#accessNodeBox {{ background-color: {COLORS['surface_raised']}; "
+            f"border: 1px solid {COLORS['control_border']}; }}"
+        )
+        id_box_layout = QVBoxLayout(id_box)
+        id_box_layout.setContentsMargins(10, 8, 10, 8)
+        id_box_layout.setSpacing(6)
+
+        node_top = QHBoxLayout()
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(nav_icon("lock", COLORS["silver"], 18).pixmap(18, 18))
+        node_title = QLabel("WORKSTATION_IDENTITY // HARDWARE FINGERPRINT")
+        node_title.setFont(mono_font(11))
+        node_title.setStyleSheet(f"color: {COLORS['text_muted']}; background: transparent;")
+        self.node_badge = SourceBadge("UNVERIFIED NODE", variant="neutral")
+        node_top.addWidget(icon_lbl)
+        node_top.addWidget(node_title, 1)
+        node_top.addWidget(self.node_badge)
+        id_box_layout.addLayout(node_top)
+
         id_row = QHBoxLayout()
         id_lbl = QLabel(f"Device ID: {node_id}  ({fp[:8]}...)")
         id_lbl.setProperty("mono", True)
@@ -152,13 +185,15 @@ class AccessGateDialog(QDialog):
         copy_btn.clicked.connect(lambda: self._copy_fingerprint(fp))
         id_row.addWidget(id_lbl, 1)
         id_row.addWidget(copy_btn)
-        card_layout.addLayout(id_row)
+        id_box_layout.addLayout(id_row)
+        card_layout.addWidget(id_box)
 
         self.request_btn = QPushButton("Send Approval Request via Telegram")
         self.request_btn.clicked.connect(self._request_pin)
         card_layout.addWidget(self.request_btn)
 
         pin_row = QHBoxLayout()
+        pin_row.setSpacing(8)
         self.pin_input = QLineEdit()
         self.pin_input.setPlaceholderText("Enter Telegram approval PIN")
         self.pin_input.setAccessibleName("Approval PIN")
@@ -171,14 +206,29 @@ class AccessGateDialog(QDialog):
         pin_row.addWidget(self.verify_btn)
         card_layout.addLayout(pin_row)
 
-        self.status_label = QLabel("")
-        self.status_label.setProperty("role", "secondary")
+        status_box = QFrame()
+        status_box.setObjectName("accessStatusBox")
+        status_box.setStyleSheet(
+            f"#accessStatusBox {{ background-color: {COLORS['navigation_background']}; "
+            f"border: 1px solid {COLORS['divider']}; }}"
+        )
+        status_box_l = QVBoxLayout(status_box)
+        status_box_l.setContentsMargins(10, 6, 10, 6)
+        self.status_label = QLabel("Awaiting authorization PIN or Telegram request.")
+        self.status_label.setFont(mono_font(12))
+        self.status_label.setStyleSheet(f"color: {COLORS['text_secondary']}; background: transparent;")
         self.status_label.setWordWrap(True)
-        card_layout.addWidget(self.status_label)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        status_box_l.addWidget(self.status_label)
+        card_layout.addWidget(status_box)
 
         root.addWidget(card)
 
         footer = QHBoxLayout()
+        footer_note = QLabel("STRICT HARDWARE WHITELIST ENFORCEMENT // WHITELIST.LIC")
+        footer_note.setFont(mono_font(10))
+        footer_note.setStyleSheet(f"color: {COLORS['text_muted']}; background: transparent;")
+        footer.addWidget(footer_note)
         footer.addStretch(1)
         exit_btn = QPushButton("Exit")
         exit_btn.clicked.connect(self.reject)

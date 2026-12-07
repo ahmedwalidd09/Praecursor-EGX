@@ -29,7 +29,8 @@ class SourceBadge(QFrame):
         return QSize(w, 24)
 
     def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+        hint = self.sizeHint()
+        return QSize(min(140, hint.width()), hint.height())
 
     def set_badge(self, text: str, *, variant: str | None = None, tooltip: str = "") -> None:
         if variant is not None:

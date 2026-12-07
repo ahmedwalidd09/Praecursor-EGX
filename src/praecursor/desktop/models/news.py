@@ -90,6 +90,7 @@ class NewsFilterProxyModel(QSortFilterProxyModel):
                     str(item.get("organization") or ""),
                     str(item.get("source") or ""),
                     str(item.get("summary") or ""),
+                    str(item.get("summary_ar") or ""),
                     " ".join(str(s) for s in (item.get("symbols") or [])),
                 ]
             ).lower()

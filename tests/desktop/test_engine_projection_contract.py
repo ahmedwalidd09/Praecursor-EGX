@@ -440,9 +440,13 @@ def test_real_engine_projection_through_desktop_pages(qt_app, authorized_env, tm
     assert "verified-egp-v1" in res_page._indicator_table.item(0, 0).text()
     assert "published_prediction" in res_page._indicator_table.item(0, 1).text()
 
-    # Maturity Gate Progress card/table on Performance tab
+    # Maturity Gate Progress card/table on Performance tab + terrain mesh + shadow hazard
     mg = loaded["research"]["maturity_gates"]
     assert len(mg["gates"]) == 5
+    assert len(res_page.terrain_mesh.terrain_profile()) > 0
+    assert len(res_page._gate_gauges) == 3
+    assert len(res_page._gate_bars) == 3
+    assert "SHADOW ZONE" in res_page.shadow_hazard_badge.text()
     assert res_page._maturity_table.accessibleName() == "Maturity gate progress table"
     assert res_page._maturity_table.rowCount() == 5
     assert "1/40" in res_page._maturity_table.item(0, 1).text()
@@ -566,6 +570,40 @@ def test_news_feed_present_item_and_rendered_labels(qt_app, isolated_env):
         "Cloud topic / link index",
     ]
     assert all("AI" not in lbl for lbl in labels)
+
+    # NewsPage Arabic RTL layout direction, alignment, and delegate sizing
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    from praecursor.desktop.pages.news import NewsPage
+
+    news_page = NewsPage()
+    news_page.resize(980, 620)
+    news_page.show()
+    ar_item = {
+        "organization": "البورصة المصرية",
+        "source": "egx",
+        "source_kind": "official_disclosure",
+        "title_ar": "البورصة المصرية تعلن تعديل حدود الإيقاف المؤقت والأسعار الاسترشادية للجلسة القادمة",
+        "summary_ar": "بيان رسمي: تم تحديث الضوابط اليومية للتداول والأسعار المرجعية اعتباراً من جلسة الغد.",
+        "summary_kind": "official_excerpt",
+        "url": "https://www.egx.com.eg/ar/News.aspx",
+        "symbols": ["COMI"],
+        "published_at": "2026-11-26T15:10:00+02:00",
+    }
+    news_page.update_news({"status": "ok", "items": [ar_item]})
+    qt_app.processEvents()
+    try:
+        assert news_page.title_label.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert bool(news_page.title_label.alignment() & Qt.AlignmentFlag.AlignRight)
+        assert news_page.summary_label.layoutDirection() == Qt.LayoutDirection.RightToLeft
+        assert bool(news_page.summary_label.alignment() & Qt.AlignmentFlag.AlignRight)
+        assert news_page.origin_badge._text == "Official notice excerpt"
+        idx0 = news_page._proxy.index(0, 0)
+        hint = news_page._delegate.sizeHint(QStyleOptionViewItem(), idx0)
+        assert hint.height() >= 90
+    finally:
+        news_page.close()
+        news_page.deleteLater()
+        qt_app.processEvents()
 
 
 def test_operations_workflow_drift_and_cairo_dst_rollover():

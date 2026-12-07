@@ -31,7 +31,7 @@ if (-not (Test-Path $StagedExe)) {
 }
 
 $Forbidden = Get-ChildItem -Path $StagingDir -Recurse -File | Where-Object {
-    $_.Name -match "WebEngine|whitelist\.lic|telegram\.json|\.db$|\.sqlite$"
+    $_.Name -match "WebEngine|whitelist\.lic|telegram\.json|gh_dispatch\.bin|\.db$|\.sqlite$"
 }
 if ($Forbidden) {
     $Names = ($Forbidden | ForEach-Object { $_.Name }) -join ", "

@@ -534,6 +534,54 @@ class ScanLauncherService:
         if path.exists():
             path.unlink(missing_ok=True)
 
+    def test_pat(self) -> dict[str, Any]:
+        """Verify stored DPAPI-encrypted PAT with a bounded read-only workflow GET request."""
+        if self._cancel.is_set():
+            return {"ok": False, "status": "cancelled", "message": "PAT check cancelled."}
+        try:
+            token = self.load_pat()
+        except Exception as exc:
+            err = redact_secrets(f"Stored PAT unreadable: {exc}")
+            _LOG.warning("Failed to decrypt stored GitHub PAT during test: %s", err)
+            return {"ok": False, "status": "error", "message": err}
+        if not token:
+            return {"ok": False, "status": "missing", "message": "No GitHub dispatch PAT stored."}
+
+        url = f"{API_BASE}/workflows/{DAILY_SCAN_WORKFLOW}"
+        try:
+            status_code, payload = self._github_request(url, method="GET", token=token)
+        except HTTPError as exc:
+            if exc.code in (401, 403):
+                return {
+                    "ok": False,
+                    "status": "unauthorized",
+                    "message": (
+                        f"PAT rejected (HTTP {exc.code}) — verify fine-grained "
+                        f"Actions: Read and write permission on {REPO}."
+                    ),
+                }
+            err = redact_secrets(f"PAT check failed: HTTP {exc.code}")
+            return {"ok": False, "status": "error", "message": err}
+        except (URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+            err = redact_secrets(f"PAT check failed: {exc}")
+            _LOG.info("GitHub PAT check error: %s", err)
+            return {"ok": False, "status": "error", "message": err}
+
+        if status_code != 200:
+            return {
+                "ok": False,
+                "status": "error",
+                "message": f"PAT check returned HTTP {status_code}.",
+            }
+        data = payload if isinstance(payload, dict) else {}
+        return {
+            "ok": True,
+            "status": "ok",
+            "workflow": str(data.get("name") or DAILY_SCAN_WORKFLOW),
+            "state": str(data.get("state") or "active"),
+            "message": "PAT verified against GitHub Actions workflow endpoint (read-only check).",
+        }
+
     def _github_request(
         self,
         url: str,

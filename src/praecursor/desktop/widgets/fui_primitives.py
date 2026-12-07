@@ -7,6 +7,7 @@ import math
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QModelIndex,
     QPointF,
     QRectF,
     QSize,
@@ -152,6 +153,15 @@ class ChamferedFrame(QFrame):
         top = (self._header_height + 10 + (4 if (self._corner_brackets or self._active) else 0)) if self._header_strip else pad
         self.setContentsMargins(pad, top, pad, pad)
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_margins()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.Polish, QEvent.Type.PolishRequest):
+            self._sync_margins()
+
     def title(self) -> str:
         return self._title
 
@@ -217,7 +227,8 @@ class ChamferedFrame(QFrame):
             header_rect = QRectF(frame_rect.left(), frame_rect.top(), frame_rect.width(), hh)
             painter.fillRect(header_rect, QColor(COLORS["panel_header_bg"]))
 
-            font = heading_font(12, weight=QFont.Weight.Bold)
+            font_px = 11 if hh <= 24 else 12
+            font = heading_font(font_px, weight=QFont.Weight.Bold)
             painter.setFont(font)
             fm = QFontMetrics(font)
             title_upper = self._title.upper()
@@ -861,7 +872,10 @@ class LBracketSelectionDelegate(QStyledItemDelegate):
         header = view.horizontalHeader() if view is not None and hasattr(view, "horizontalHeader") else None
         if header is None:
             model = index.model()
-            col_count = model.columnCount() if model is not None else 1
+            try:
+                col_count = model.columnCount(QModelIndex()) if model is not None else 1
+            except TypeError:
+                col_count = 1
             return index.column() == 0, index.column() == max(0, col_count - 1)
         vis_indices = [
             header.visualIndex(c)

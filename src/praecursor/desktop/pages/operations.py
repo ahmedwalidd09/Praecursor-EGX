@@ -1,11 +1,11 @@
-"""Operations workspace: cloud automation workflow health, Cairo schedules, and redacted logs."""
+"""Operations workspace: Sample 3 Missile Launch Console, Cairo schedules, and live telemetry log."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -14,6 +14,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -22,114 +26,289 @@ from PySide6.QtWidgets import (
 
 from praecursor.desktop.resources.icons import nav_icon, nav_icon_size
 from praecursor.desktop.services.news import safe_external_url
-from praecursor.desktop.services.settings import read_log_tail
-from praecursor.desktop.theme import COLORS
+from praecursor.desktop.services.settings import DesktopSettings, read_log_tail
+from praecursor.desktop.theme import COLORS, mono_font
+from praecursor.desktop.widgets.fui_primitives import ChamferedFrame, LBracketSelectionDelegate
+from praecursor.desktop.widgets.fui_wireframe import Wireframe3DWidget
+from praecursor.desktop.widgets.scan_launcher import MissileLaunchConsole
 from praecursor.desktop.widgets.session_strip import format_cairo_stamp
 from praecursor.desktop.widgets.source_badge import SourceBadge
 
 
+class _TelemetryLogFeed(QWidget):
+    """Monochrome live telemetry stream with timestamped step lines and segmented progress bars."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._entries: list[dict[str, Any]] = []
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMinimumSize(180, 140)
+        self.setAccessibleName("Live cloud scan telemetry log stream")
+
+    def sizeHint(self) -> QSize:
+        return QSize(360, 180)
+
+    def set_entries(self, entries: list[dict[str, Any]] | None) -> None:
+        self._entries = [dict(e) for e in (entries or [])][-5:]
+        self.update()
+
+    def entries(self) -> list[dict[str, Any]]:
+        return [dict(e) for e in self._entries]
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        rect = QRectF(self.rect())
+        if rect.width() < 24 or rect.height() < 24:
+            return
+
+        painter.fillRect(rect, QColor(COLORS["surface"]))
+        entries = self._entries or [
+            {
+                "timestamp": "--:--:--",
+                "tag": "STANDBY",
+                "message": "AWAITING CLOUD DISPATCH OR ACTIVE RUN TELEMETRY",
+                "status": "pending",
+                "progress": 0.0,
+            }
+        ]
+
+        row_h = min(42.0, max(28.0, (rect.height() - 8.0) / max(1, len(entries))))
+        y = rect.top() + 4.0
+        painter.setFont(mono_font(11))
+
+        for entry in entries:
+            if y + 20.0 > rect.bottom():
+                break
+            ts = str(entry.get("timestamp") or "--:--:--")
+            msg = str(entry.get("message") or entry.get("tag") or "—")
+            status = str(entry.get("status") or "pending").lower()
+            prog = max(0.0, min(100.0, float(entry.get("progress") or 0.0)))
+
+            text_rect = QRectF(rect.left() + 4.0, y, rect.width() - 8.0, 16.0)
+            painter.setPen(QColor(COLORS["text_primary"] if status in ("active", "completed") else COLORS["text_secondary"]))
+            line = f"[{ts}] {msg}"
+            elided = painter.fontMetrics().elidedText(line, Qt.TextElideMode.ElideRight, int(text_rect.width()))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+
+            bar_rect = QRectF(rect.left() + 4.0, y + 18.0, min(rect.width() - 16.0, 240.0), 8.0)
+            painter.fillRect(bar_rect, QColor("#1A1A1A"))
+            painter.setPen(QPen(QColor("#3A3A3A"), 1.0))
+            painter.drawRect(bar_rect)
+            if prog > 0.0:
+                fill_w = max(2.0, (bar_rect.width() - 2.0) * (prog / 100.0))
+                fill_col = COLORS["text_primary"] if status in ("active", "completed") else COLORS["text_secondary"]
+                painter.fillRect(QRectF(bar_rect.left() + 1.0, bar_rect.top() + 1.0, fill_w, bar_rect.height() - 2.0), QColor(fill_col))
+
+            y += row_h
+
+
 class OperationsPage(QWidget):
-    """Read-only cloud workflow & local sync diagnostics view."""
+    """Tactical 06_OPERATIONS cloud scan launch console, Cairo schedule table, and telemetry log."""
 
     refreshRequested = Signal()
     statusMessage = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, pat_configured: bool = False) -> None:
         super().__init__(parent)
         self._ops: dict[str, Any] | None = None
         self._snapshot: dict[str, Any] | None = None
+        self._scan_active: bool = False
 
-        root = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+
+        body = QWidget(scroll)
+        scroll.setWidget(body)
+
+        root = QVBoxLayout(body)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
-        top = QHBoxLayout()
+        # Hero: Sample 3 Missile Launch Console
+        self.launch_console = MissileLaunchConsole(pat_configured=pat_configured, reduced_motion=False, parent=body)
+        self.launch_console.statusMessage.connect(self.statusMessage.emit)
+        root.addWidget(self.launch_console)
+
+        # Compact Telemetry & Freshness Utility Strip (badge + actions row, freshness row)
+        util_bar = QFrame(body)
+        util_bar.setObjectName("operationsUtilBar")
+        util_bar.setStyleSheet(
+            f"#operationsUtilBar {{ background-color: {COLORS['surface']}; "
+            f"border: 1px solid {COLORS['divider']}; }}"
+        )
+        util_outer = QVBoxLayout(util_bar)
+        util_outer.setContentsMargins(10, 6, 10, 6)
+        util_outer.setSpacing(4)
+
+        util_row1 = QHBoxLayout()
+        util_row1.setContentsMargins(0, 0, 0, 0)
+        util_row1.setSpacing(8)
         self.source_badge = SourceBadge("Schedule metadata", variant="neutral")
-        self.meta_label = QLabel("All heavy scanning and model learning run in GitHub Actions (Africa/Cairo).")
-        self.meta_label.setProperty("role", "secondary")
-        self.meta_label.setWordWrap(True)
-        top.addWidget(self.source_badge)
-        top.addWidget(self.meta_label, 1)
+        util_row1.addWidget(self.source_badge)
+        util_row1.addStretch(1)
 
-        self.refresh_btn = QPushButton("Query GitHub Actions")
+        self.refresh_btn = QPushButton("Query Actions")
         self.refresh_btn.setProperty("variant", "primary")
         self.refresh_btn.setIcon(nav_icon("refresh", COLORS["on_silver"]))
         self.refresh_btn.setIconSize(nav_icon_size())
+        self.refresh_btn.setAccessibleName("Query GitHub Actions")
         self.refresh_btn.clicked.connect(self.refreshRequested.emit)
-        top.addWidget(self.refresh_btn)
+        util_row1.addWidget(self.refresh_btn)
 
-        self.copy_diag_btn = QPushButton("Copy Diagnostic Summary")
+        self.copy_diag_btn = QPushButton("Copy Diag")
         self.copy_diag_btn.setIcon(nav_icon("copy", COLORS["text_secondary"]))
         self.copy_diag_btn.setIconSize(nav_icon_size())
+        self.copy_diag_btn.setAccessibleName("Copy Diagnostic Summary")
         self.copy_diag_btn.clicked.connect(self._copy_diagnostics)
-        top.addWidget(self.copy_diag_btn)
-        root.addLayout(top)
+        util_row1.addWidget(self.copy_diag_btn)
+        util_outer.addLayout(util_row1)
 
-        # Separate observed market output freshness from local device snapshot sync
-        freshness_card = QFrame()
-        freshness_card.setProperty("card", True)
-        f_layout = QHBoxLayout(freshness_card)
-        f_layout.setContentsMargins(12, 8, 12, 8)
-        f_layout.setSpacing(16)
+        util_row2 = QHBoxLayout()
+        util_row2.setContentsMargins(0, 0, 0, 0)
+        util_row2.setSpacing(14)
         self.market_freshness_label = QLabel("Market output freshness: awaiting snapshot...")
-        self.market_freshness_label.setProperty("role", "secondary")
+        self.market_freshness_label.setProperty("role", "muted")
         self.market_freshness_label.setWordWrap(True)
+        self.market_freshness_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.device_sync_label = QLabel("Device snapshot sync: awaiting sync...")
-        self.device_sync_label.setProperty("role", "secondary")
+        self.device_sync_label.setProperty("role", "muted")
         self.device_sync_label.setWordWrap(True)
-        f_layout.addWidget(self.market_freshness_label, 1)
-        f_layout.addWidget(self.device_sync_label, 1)
-        root.addWidget(freshness_card)
+        self.device_sync_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.meta_label = QLabel("All heavy scanning and model learning run in GitHub Actions (Africa/Cairo).")
+        self.meta_label.setProperty("role", "secondary")
+        self.meta_label.setWordWrap(True)
+        self.meta_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        util_row2.addWidget(self.market_freshness_label, 1)
+        util_row2.addWidget(self.device_sync_label, 1)
+        util_row2.addWidget(self.meta_label, 1)
+        util_outer.addLayout(util_row2)
 
-        table_card = QFrame()
-        table_card.setProperty("card", True)
-        t_layout = QVBoxLayout(table_card)
-        t_layout.setContentsMargins(10, 10, 10, 10)
-        t_layout.setSpacing(6)
+        root.addWidget(util_bar)
 
-        t_title = QLabel("Cloud Workflows & Target Windows (Africa/Cairo)")
-        t_title.setProperty("role", "sectionTitle")
-        t_layout.addWidget(t_title)
+        # Bottom Split matching Sample 3:
+        # Left: WORKFLOW_SCHEDULE // AFRICA/CAIRO | Right: LIVE_TELEMETRY_LOG + Wireframe3DWidget("torus")
+        bottom_split = QSplitter(Qt.Orientation.Horizontal, body)
+        bottom_split.setChildrenCollapsible(False)
 
-        self.table = QTableWidget(0, 8)
+        self.schedule_frame = ChamferedFrame(
+            "WORKFLOW_SCHEDULE // AFRICA/CAIRO",
+            chamfer=10,
+            header_strip=True,
+            hazard_stripes=False,
+            header_height=28,
+            parent=bottom_split,
+        )
+        self.schedule_frame.setMinimumWidth(0)
+        sched_l = QVBoxLayout(self.schedule_frame)
+        sched_l.setContentsMargins(0, 0, 0, 0)
+        sched_l.setSpacing(6)
+
+        self.table = QTableWidget(0, 7, self.schedule_frame)
         self.table.setHorizontalHeaderLabels(
-            ["Workflow", "Target Window (Cairo)", "Next Due (Cairo)", "Observed Run", "Conclusion", "Run ID", "Commit", "Purpose"]
+            ["WORKFLOW", "SCHEDULE CAIRO", "LAST RUN", "STATUS", "NEXT DUE", "RUN ID", "COMMIT"]
         )
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setItemDelegate(LBracketSelectionDelegate(parent=self.table))
+        self.table.setMinimumHeight(185)
         self.table.setAccessibleName("GitHub Actions workflow schedules table")
         self.table.cellDoubleClicked.connect(self._open_workflow_row)
-        t_layout.addWidget(self.table, 1)
-        root.addWidget(table_card, 2)
+        sched_l.addWidget(self.table, 1)
 
-        log_card = QFrame()
-        log_card.setProperty("card", True)
-        l_layout = QVBoxLayout(log_card)
-        l_layout.setContentsMargins(10, 10, 10, 10)
-        l_layout.setSpacing(6)
+        self.telemetry_frame = ChamferedFrame(
+            "LIVE_TELEMETRY_LOG",
+            chamfer=10,
+            header_strip=True,
+            hazard_stripes=False,
+            header_height=28,
+            parent=bottom_split,
+        )
+        self.telemetry_frame.setMinimumWidth(0)
+        tel_outer = QHBoxLayout(self.telemetry_frame)
+        tel_outer.setContentsMargins(0, 0, 0, 0)
+        tel_outer.setSpacing(10)
 
-        l_head = QHBoxLayout()
-        l_title = QLabel("Desktop Sync & Diagnostic Log (Secrets Redacted)")
-        l_title.setProperty("role", "sectionTitle")
-        reload_log_btn = QPushButton("Reload Log")
-        reload_log_btn.clicked.connect(self._reload_log)
-        l_head.addWidget(l_title)
-        l_head.addStretch(1)
-        l_head.addWidget(reload_log_btn)
-        l_layout.addLayout(l_head)
+        log_col = QVBoxLayout()
+        log_col.setContentsMargins(0, 0, 0, 0)
+        log_col.setSpacing(6)
 
-        self.log_view = QPlainTextEdit()
+        tab_bar = QHBoxLayout()
+        tab_bar.setContentsMargins(0, 0, 0, 0)
+        tab_bar.setSpacing(6)
+        self.stream_tab_btn = QPushButton("LIVE STREAM")
+        self.stream_tab_btn.setCheckable(True)
+        self.stream_tab_btn.setChecked(True)
+        self.stream_tab_btn.clicked.connect(lambda: self._switch_telemetry_view(0))
+        self.raw_log_tab_btn = QPushButton("DESKTOP LOG")
+        self.raw_log_tab_btn.setCheckable(True)
+        self.raw_log_tab_btn.clicked.connect(lambda: self._switch_telemetry_view(1))
+        self.reload_log_btn = QPushButton("Reload Log")
+        self.reload_log_btn.clicked.connect(self._reload_log)
+        tab_bar.addWidget(self.stream_tab_btn)
+        tab_bar.addWidget(self.raw_log_tab_btn)
+        tab_bar.addStretch(1)
+        tab_bar.addWidget(self.reload_log_btn)
+        log_col.addLayout(tab_bar)
+
+        self.telemetry_stack = QStackedWidget(self.telemetry_frame)
+        self.telemetry_feed = _TelemetryLogFeed(self.telemetry_stack)
+        self.log_view = QPlainTextEdit(self.telemetry_stack)
         self.log_view.setReadOnly(True)
         self.log_view.setProperty("mono", True)
-        self.log_view.setMaximumHeight(190)
+        self.log_view.setMinimumHeight(140)
         self.log_view.setAccessibleName("Redacted desktop synchronization log")
-        l_layout.addWidget(self.log_view)
-        root.addWidget(log_card, 1)
+        self.telemetry_stack.addWidget(self.telemetry_feed)
+        self.telemetry_stack.addWidget(self.log_view)
+        log_col.addWidget(self.telemetry_stack, 1)
+        tel_outer.addLayout(log_col, 3)
+
+        self.wireframe_torus = Wireframe3DWidget("torus", reduced_motion=False, parent=self.telemetry_frame)
+        self.wireframe_torus.setMinimumSize(140, 150)
+        self.wireframe_torus.setAccessibleName("3D scanner telemetry torus wireframe")
+        tel_outer.addWidget(self.wireframe_torus, 2)
+
+        bottom_split.addWidget(self.schedule_frame)
+        bottom_split.addWidget(self.telemetry_frame)
+        bottom_split.setStretchFactor(0, 11)
+        bottom_split.setStretchFactor(1, 10)
+        root.addWidget(bottom_split, 1)
 
         self._reload_log()
+
+    def _switch_telemetry_view(self, index: int) -> None:
+        idx = 1 if int(index) == 1 else 0
+        self.telemetry_stack.setCurrentIndex(idx)
+        self.stream_tab_btn.setChecked(idx == 0)
+        self.raw_log_tab_btn.setChecked(idx == 1)
+
+    def apply_settings(self, settings: DesktopSettings) -> None:
+        rm = bool(settings.reduced_motion)
+        self.launch_console.set_reduced_motion(rm)
+        self.wireframe_torus.set_reduced_motion(rm)
+
+    def update_scan_state(self, state: dict[str, Any] | None) -> None:
+        self.launch_console.update_scan_state(state)
+        if not state:
+            return
+        state_name = str(state.get("state") or "").lower()
+        run_status = str(state.get("status") or "").lower()
+        self._scan_active = state_name in ("dispatched", "queued", "running", "locked") and run_status != "completed"
+        entries = state.get("telemetry_entries")
+        if isinstance(entries, list) and entries:
+            self.telemetry_feed.set_entries(entries)
 
     def update_snapshot(self, snapshot: dict[str, Any] | None) -> None:
         self._snapshot = snapshot
@@ -168,22 +347,39 @@ class OperationsPage(QWidget):
 
         rows = ops.get("rows") or []
         self.table.setRowCount(len(rows))
+        idle_entries: list[dict[str, Any]] = []
         for r_idx, row in enumerate(rows):
+            st_raw = str(row.get("status") or "Unknown")
             vals = [
                 str(row.get("workflow") or "—"),
                 str(row.get("schedule") or "—"),
-                str(row.get("next_due") or "—"),
                 str(row.get("last_run") or "—"),
-                str(row.get("status") or "Unknown"),
+                st_raw.upper(),
+                str(row.get("next_due") or "—"),
                 str(row.get("run_id") or "—"),
                 str(row.get("commit") or "—"),
-                str(row.get("purpose") or "—"),
             ]
+            purpose = str(row.get("purpose") or "")
             for c_idx, txt in enumerate(vals):
                 item = QTableWidgetItem(txt)
+                if purpose:
+                    item.setToolTip(purpose)
                 if c_idx == 0 and row.get("url"):
                     item.setData(Qt.ItemDataRole.UserRole, row.get("url"))
                 self.table.setItem(r_idx, c_idx, item)
+            if r_idx < 4:
+                low_st = st_raw.lower()
+                idle_entries.append(
+                    {
+                        "timestamp": str(row.get("last_run") or "--:--"),
+                        "tag": str(row.get("file") or "").upper(),
+                        "message": f"{row.get('workflow') or 'WORKFLOW'}: {st_raw.upper()} (RUN {row.get('run_id') or '—'})",
+                        "status": "completed" if low_st == "success" else ("active" if low_st in ("in_progress", "queued") else "pending"),
+                        "progress": 100.0 if low_st == "success" else (55.0 if low_st in ("in_progress", "queued") else 20.0),
+                    }
+                )
+        if not self._scan_active and idle_entries and not self.telemetry_feed.entries():
+            self.telemetry_feed.set_entries(idle_entries)
         self.table.resizeColumnsToContents()
         self._reload_log()
 

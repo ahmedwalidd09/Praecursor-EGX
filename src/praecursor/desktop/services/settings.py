@@ -18,6 +18,9 @@ _REDACT_PATTERNS = (
     re.compile(r"(https://api\.telegram\.org/bot)[^/\s]+", re.IGNORECASE),
     re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{25,}\b"),
     re.compile(r"(Bearer\s+)[A-Za-z0-9._-]+", re.IGNORECASE),
+    re.compile(r"(Authorization\s*:\s*(?:Bearer|token)\s+)[^\s,'\"]+", re.IGNORECASE),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
     re.compile(r"(bot_token|token|password|secret|chat_id)\s*[:=]\s*['\"]?[^\s,'\"]+", re.IGNORECASE),
 )
 
@@ -31,27 +34,26 @@ _DEFAULT_GEOMETRY: dict[str, Any] = {
 
 
 def redact_secrets(text: str) -> str:
-    """Strip bot tokens, bearer headers, and secret key-value literals from text."""
+    """Strip bot tokens, GitHub PATs, bearer headers, and secret key-value literals from text."""
     result = str(text or "")
     result = _REDACT_PATTERNS[0].sub(r"\1[REDACTED]", result)
     result = _REDACT_PATTERNS[1].sub("[REDACTED_BOT_TOKEN]", result)
     result = _REDACT_PATTERNS[2].sub(r"\1[REDACTED]", result)
-    result = _REDACT_PATTERNS[3].sub(r"\1=[REDACTED]", result)
+    result = _REDACT_PATTERNS[3].sub(r"\1[REDACTED]", result)
+    result = _REDACT_PATTERNS[4].sub("[REDACTED_GH_PAT]", result)
+    result = _REDACT_PATTERNS[5].sub("[REDACTED_GH_PAT]", result)
+    result = _REDACT_PATTERNS[6].sub(r"\1=[REDACTED]", result)
     return result
 
 
 class _RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = redact_secrets(record.msg)
-        if record.args:
-            if isinstance(record.args, tuple):
-                record.args = tuple(redact_secrets(a) if isinstance(a, str) else a for a in record.args)
-            elif isinstance(record.args, dict):
-                record.args = {
-                    k: redact_secrets(v) if isinstance(v, str) else v
-                    for k, v in record.args.items()
-                }
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        record.msg = redact_secrets(rendered)
+        record.args = ()
         return True
 
 

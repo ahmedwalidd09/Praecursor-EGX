@@ -58,11 +58,24 @@ def test_settings_recovery_and_geometry_clamp(qt_app, isolated_env):
 def test_secret_redaction_in_logs(isolated_env):
     configure_logging()
     log = logging.getLogger("praecursor.desktop.test")
-    log.info("Connecting https://api.telegram.org/bot1234567890:SECRET_TOKEN_XYZ/sendMessage bot_token=abc999")
+    fake_fg_pat = "github_pat_11ABCDEF0123456789_TESTSECRET9876543210"
+    fake_classic_pat = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+    log.info(
+        "Connecting https://api.telegram.org/bot1234567890:SECRET_TOKEN_XYZ/sendMessage "
+        "bot_token=abc999 Authorization: Bearer %s token=%s",
+        fake_fg_pat,
+        fake_classic_pat,
+    )
     tail = read_log_tail(20)
     assert "SECRET_TOKEN_XYZ" not in tail
     assert "abc999" not in tail
+    assert fake_fg_pat not in tail
+    assert fake_classic_pat not in tail
     assert "[REDACTED]" in tail
+    red = redact_secrets(f"Authorization: token {fake_classic_pat} and {fake_fg_pat}")
+    assert fake_classic_pat not in red
+    assert fake_fg_pat not in red
+    assert "[REDACTED_GH_PAT]" in red
 
 
 def test_controller_coalesces_refreshes_and_shuts_down(qt_app, isolated_env, sample_snapshot):

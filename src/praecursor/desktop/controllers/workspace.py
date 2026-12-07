@@ -10,6 +10,11 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
 
 from praecursor.desktop.services.news import NewsDataService
 from praecursor.desktop.services.operations import OperationsService
+from praecursor.desktop.services.scan_launcher import (
+    DAILY_SCAN_WORKFLOW,
+    POLL_INTERVAL_MS,
+    ScanLauncherService,
+)
 from praecursor.desktop.services.settings import redact_secrets
 from praecursor.desktop.services.updates import OFFLINE_STATUS_TEXT, ReleaseUpdateService
 from praecursor.desktop.services.workspace import WorkspaceDataService
@@ -46,6 +51,8 @@ class WorkspaceController(QObject):
     newsLoaded = Signal(dict)
     operationsLoaded = Signal(dict)
     updatesChecked = Signal(dict)
+    scanStatusUpdated = Signal(dict)
+    scanCompleted = Signal(dict)
     refreshStateChanged = Signal(bool, str)
     refreshError = Signal(str, str)
 
@@ -57,24 +64,57 @@ class WorkspaceController(QObject):
         parent: QObject | None = None,
         *,
         update_service: ReleaseUpdateService | None = None,
+        scan_launcher_service: ScanLauncherService | None = None,
     ) -> None:
         super().__init__(parent)
         self.workspace_service = workspace_service or WorkspaceDataService()
         self.news_service = news_service or NewsDataService()
         self.operations_service = operations_service or OperationsService()
         self.update_service = update_service or ReleaseUpdateService()
+        self.scan_launcher_service = scan_launcher_service or ScanLauncherService()
 
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(3)
         self._closing = False
         self._minimized = False
-        self._latest_id = {"workspace": 0, "news": 0, "operations": 0, "updates": 0}
-        self._in_flight = {"workspace": False, "news": False, "operations": False, "updates": False}
-        self._queued_force = {"workspace": False, "news": False, "operations": False, "updates": False}
+        self._latest_id = {
+            "workspace": 0,
+            "news": 0,
+            "operations": 0,
+            "updates": 0,
+            "scan_dispatch": 0,
+            "scan_poll": 0,
+        }
+        self._in_flight = {
+            "workspace": False,
+            "news": False,
+            "operations": False,
+            "updates": False,
+            "scan_dispatch": False,
+            "scan_poll": False,
+        }
+        self._queued_force = {
+            "workspace": False,
+            "news": False,
+            "operations": False,
+            "updates": False,
+            "scan_dispatch": False,
+            "scan_poll": False,
+        }
 
         self._auto_timer = QTimer(self)
         self._auto_timer.timeout.connect(self._on_auto_refresh)
         self._auto_minutes = 15
+
+        self._scan_poll_timer = QTimer(self)
+        self._scan_poll_timer.setInterval(POLL_INTERVAL_MS)
+        self._scan_poll_timer.timeout.connect(self._poll_active_scan)
+        self._tracked_scan_run_id: int | None = None
+        self._tracked_scan_workflow: str = DAILY_SCAN_WORKFLOW
+        self._tracked_scan_dry_run: bool = False
+        self._tracked_scan_dispatched_at: str | None = None
+        self._tracked_scan_locked: bool = False
+        self._scan_consecutive_errors: int = 0
 
     def load_cached_startup(self) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
         """Read locally cached snapshot, news, and operations synchronously (<50ms)."""
@@ -126,6 +166,68 @@ class WorkspaceController(QObject):
             self.update_service.reset_cancel()
         self._start_task("updates", False, self.update_service.check_for_updates, quiet=True)
 
+    def fire_cloud_scan(self, *, dry_run: bool = False) -> None:
+        if self._closing:
+            return
+        if hasattr(self.scan_launcher_service, "reset_cancel"):
+            self.scan_launcher_service.reset_cancel()
+        self._start_task(
+            "scan_dispatch",
+            False,
+            lambda dr=bool(dry_run): self.scan_launcher_service.dispatch_daily_scan(dry_run=dr),
+            quiet=True,
+        )
+
+    def check_active_cloud_scan(self) -> None:
+        if self._closing or self._scan_poll_timer.isActive():
+            return
+        if hasattr(self.scan_launcher_service, "reset_cancel"):
+            self.scan_launcher_service.reset_cancel()
+        self._start_task("scan_poll", False, self.scan_launcher_service.check_active_db_writers, quiet=True)
+
+    def attach_active_scan(
+        self,
+        run_id: int,
+        *,
+        workflow: str = DAILY_SCAN_WORKFLOW,
+        dry_run: bool = False,
+        locked: bool = True,
+    ) -> None:
+        if self._closing:
+            return
+        run_int = int(run_id)
+        if self._tracked_scan_run_id == run_int and self._scan_poll_timer.isActive():
+            return
+        if hasattr(self.scan_launcher_service, "reset_cancel"):
+            self.scan_launcher_service.reset_cancel()
+        self._tracked_scan_run_id = run_int
+        self._tracked_scan_workflow = str(workflow or DAILY_SCAN_WORKFLOW)
+        self._tracked_scan_dry_run = bool(dry_run)
+        self._tracked_scan_dispatched_at = None
+        self._tracked_scan_locked = bool(locked)
+        self._scan_consecutive_errors = 0
+        self._scan_poll_timer.start(POLL_INTERVAL_MS)
+        self._poll_active_scan()
+
+    def _poll_active_scan(self) -> None:
+        if self._closing or not self._scan_poll_timer.isActive():
+            return
+        run_id = self._tracked_scan_run_id
+        workflow = self._tracked_scan_workflow
+        dispatched_after = self._tracked_scan_dispatched_at
+        dry_run = self._tracked_scan_dry_run
+        self._start_task(
+            "scan_poll",
+            False,
+            lambda: self.scan_launcher_service.poll_run_progress(
+                run_id=run_id,
+                workflow=workflow,
+                dispatched_after=dispatched_after,
+                dry_run=dry_run,
+            ),
+            quiet=True,
+        )
+
     def _start_task(self, kind: str, force: bool, fn: Callable[[], Any], *, quiet: bool = False) -> None:
         if self._closing:
             return
@@ -157,6 +259,10 @@ class WorkspaceController(QObject):
                 self.operationsLoaded.emit(payload)
             elif kind == "updates":
                 self.updatesChecked.emit(payload)
+            elif kind == "scan_dispatch":
+                self._handle_scan_dispatch_result(payload)
+            elif kind == "scan_poll":
+                self._handle_scan_poll_result(payload)
 
         if self._queued_force[kind]:
             self._queued_force[kind] = False
@@ -167,6 +273,63 @@ class WorkspaceController(QObject):
             elif kind == "operations":
                 self.refresh_operations()
         self._emit_idle_if_done()
+
+    def _handle_scan_dispatch_result(self, payload: dict[str, Any]) -> None:
+        self.scanStatusUpdated.emit(payload)
+        if payload.get("dispatched"):
+            self._tracked_scan_run_id = None
+            self._tracked_scan_workflow = str(payload.get("workflow") or DAILY_SCAN_WORKFLOW)
+            self._tracked_scan_dry_run = bool(payload.get("dry_run"))
+            self._tracked_scan_dispatched_at = payload.get("dispatched_at")
+            self._tracked_scan_locked = False
+            self._scan_consecutive_errors = 0
+            self._scan_poll_timer.start(POLL_INTERVAL_MS)
+            QTimer.singleShot(1500, self._poll_active_scan)
+        elif payload.get("locked") and payload.get("run_id"):
+            self.attach_active_scan(
+                int(payload["run_id"]),
+                workflow=str(payload.get("workflow") or DAILY_SCAN_WORKFLOW),
+                dry_run=bool(payload.get("dry_run")),
+                locked=True,
+            )
+
+    def _handle_scan_poll_result(self, payload: dict[str, Any]) -> None:
+        if "stages" not in payload and "active_run" in payload:
+            active = payload.get("active_run")
+            if payload.get("locked") and isinstance(active, dict) and active.get("run_id"):
+                self.attach_active_scan(
+                    int(active["run_id"]),
+                    workflow=str(active.get("workflow") or DAILY_SCAN_WORKFLOW),
+                    dry_run=False,
+                    locked=True,
+                )
+            return
+
+        state_name = str(payload.get("state") or "").lower()
+        if state_name == "cancelled":
+            self._scan_poll_timer.stop()
+            return
+        if state_name == "error":
+            self._scan_consecutive_errors += 1
+            self.scanStatusUpdated.emit(payload)
+            if self._scan_consecutive_errors >= 5:
+                self._scan_poll_timer.stop()
+            return
+
+        self._scan_consecutive_errors = 0
+        if payload.get("run_id") is not None:
+            self._tracked_scan_run_id = int(payload["run_id"])
+        self.scanStatusUpdated.emit(payload)
+
+        if str(payload.get("status") or "").lower() == "completed":
+            self._scan_poll_timer.stop()
+            self._tracked_scan_run_id = None
+            self._tracked_scan_dispatched_at = None
+            self._tracked_scan_locked = False
+            self.scanCompleted.emit(payload)
+            self.refresh_operations()
+            if str(payload.get("conclusion") or "").lower() == "success" and not bool(payload.get("dry_run")):
+                self.refresh_all(force=True)
 
     def _handle_failed(self, req_id: int, kind: str, error_text: str) -> None:
         self._in_flight[kind] = False
@@ -187,6 +350,13 @@ class WorkspaceController(QObject):
                         "detail": redact_secrets(error_text),
                     }
                 )
+            elif kind in ("scan_dispatch", "scan_poll"):
+                self.scanStatusUpdated.emit(
+                    {
+                        "state": "error",
+                        "error": redact_secrets(error_text),
+                    }
+                )
             else:
                 self.refreshError.emit(kind, error_text)
         self._emit_idle_if_done()
@@ -205,8 +375,11 @@ class WorkspaceController(QObject):
         """Stop timers, cancel active downloads, and wait cleanly for worker pool tasks before exit."""
         self._closing = True
         self._auto_timer.stop()
+        self._scan_poll_timer.stop()
         if hasattr(self.workspace_service, "cancel"):
             self.workspace_service.cancel()
         if hasattr(self.update_service, "cancel"):
             self.update_service.cancel()
+        if hasattr(self.scan_launcher_service, "cancel"):
+            self.scan_launcher_service.cancel()
         self._pool.waitForDone(timeout_ms)

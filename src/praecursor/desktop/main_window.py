@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from PySide6.QtCore import QEvent, QRectF, QSize, QTimer, QUrl, Qt
@@ -36,6 +37,12 @@ from PySide6.QtWidgets import (
 from praecursor.desktop.controllers.workspace import WorkspaceController
 from praecursor.desktop.navigation import ROUTE_MAP, ROUTES
 from praecursor.desktop.resources.icons import app_icon, nav_icon, nav_icon_size
+from praecursor.desktop.services.scan_launcher import (
+    ACTIVE_RUN_STATUSES,
+    DAILY_SCAN_WORKFLOW,
+    MODEL_LEARNING_WORKFLOW,
+    compute_elapsed_seconds,
+)
 from praecursor.desktop.services.settings import (
     DesktopSettings,
     clamp_window_geometry,
@@ -46,6 +53,7 @@ from praecursor.desktop.theme import COLORS, apply_theme, heading_font, mono_fon
 from praecursor.desktop.widgets.command_palette import CommandPalette
 from praecursor.desktop.widgets.fui_primitives import draw_hazard_stripes
 from praecursor.desktop.widgets.navigation_rail import NavigationRail
+from praecursor.desktop.widgets.scan_launcher import format_hms
 from praecursor.desktop.widgets.session_strip import SessionStrip
 from praecursor.desktop.widgets.state_panel import StatePanel
 
@@ -70,6 +78,12 @@ class _ArmLaunchButton(QPushButton):
         self._label = label
         self._live_active = False
         self._hovered = False
+        self._pulse_on = True
+        self._reduced_motion = False
+        self._window_minimized = False
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(650)
+        self._pulse_timer.timeout.connect(self._on_pulse_tick)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setMinimumSize(188, 36)
@@ -77,6 +91,32 @@ class _ArmLaunchButton(QPushButton):
 
     def sizeHint(self) -> QSize:
         return QSize(196, 36)
+
+    def _sync_pulse(self) -> None:
+        should_run = (
+            self.isVisible()
+            and self._live_active
+            and not self._reduced_motion
+            and not self._window_minimized
+        )
+        if should_run and not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+        elif not should_run and self._pulse_timer.isActive():
+            self._pulse_timer.stop()
+            self._pulse_on = True
+
+    def _on_pulse_tick(self) -> None:
+        self._pulse_on = not self._pulse_on
+        self.update()
+
+    def set_reduced_motion(self, enabled: bool) -> None:
+        self._reduced_motion = bool(enabled)
+        self._sync_pulse()
+        self.update()
+
+    def set_window_minimized(self, minimized: bool) -> None:
+        self._window_minimized = bool(minimized)
+        self._sync_pulse()
 
     def set_live_state(self, active: bool, label: str | None = None) -> None:
         self._live_active = bool(active)
@@ -87,7 +127,16 @@ class _ArmLaunchButton(QPushButton):
         else:
             self._label = "ARM / LAUNCH SCAN"
         self.setText(self._label)
+        self._sync_pulse()
         self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_pulse()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._sync_pulse()
 
     def enterEvent(self, event) -> None:
         self._hovered = True
@@ -111,24 +160,24 @@ class _ArmLaunchButton(QPushButton):
 
         inner = rect.adjusted(12.0, 4.0, -12.0, -4.0)
         if self._live_active:
-            bg = QColor(COLORS["silver_hover"] if self._hovered else COLORS["silver"])
+            bg = QColor(COLORS["silver_hover"] if (self._hovered or self._pulse_on) else COLORS["silver_pressed"])
             fg = QColor(COLORS["on_silver"])
-            border = QColor(COLORS["silver_hover"])
+            border = QColor(COLORS["silver_hover"] if self._pulse_on else COLORS["border_bright"])
         else:
             bg = QColor(COLORS["surface_hover"] if self._hovered else COLORS["surface"])
             fg = QColor(COLORS["text_primary"])
             border = QColor(COLORS["border_active"] if self._hovered else COLORS["border_bright"])
 
         painter.fillRect(inner, bg)
-        painter.setPen(QPen(border, 1.2))
+        painter.setPen(QPen(border, 1.5 if self._live_active else 1.2))
         painter.drawRect(inner)
 
         painter.setPen(fg)
         painter.setFont(heading_font(12, weight=QFont.Weight.Bold))
         painter.drawText(inner, Qt.AlignmentFlag.AlignCenter, self._label.upper())
 
-        outer_border = QColor(COLORS["focus_ring"] if self.hasFocus() else COLORS["border_bright"])
-        painter.setPen(QPen(outer_border, 2.0 if self.hasFocus() else 1.0))
+        outer_border = QColor(COLORS["focus_ring"] if (self.hasFocus() or (self._live_active and self._pulse_on)) else COLORS["border_bright"])
+        painter.setPen(QPen(outer_border, 2.0 if (self.hasFocus() or self._live_active) else 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
 
@@ -155,6 +204,9 @@ class MainWindow(QMainWindow):
         self._manual_rail_override: bool | None = None
         self._update_latest_tag: str = ""
         self._update_release_url: str | None = None
+        self._scan_started_at: str | None = None
+        self._scan_live_active: bool = False
+        self._scan_progress: float = 0.0
 
         self.setWindowTitle("Praecursor — Market Workspace")
         self.setWindowIcon(app_icon())
@@ -308,6 +360,11 @@ class MainWindow(QMainWindow):
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self.toast_banner.hide)
 
+        self._scan_elapsed_timer = QTimer(self)
+        self._scan_elapsed_timer.setInterval(1000)
+        self._scan_elapsed_timer.timeout.connect(self._on_scan_elapsed_tick)
+
+        self.arm_launch_btn.set_reduced_motion(self.settings.reduced_motion)
         self._wire_controller()
         self._register_shortcuts()
 
@@ -387,9 +444,17 @@ class MainWindow(QMainWindow):
         try:
             from praecursor.desktop.pages.operations import OperationsPage
 
-            page = OperationsPage(self)
+            has_pat = bool(
+                hasattr(self.controller, "scan_launcher_service")
+                and self.controller.scan_launcher_service.has_pat()
+            )
+            page = OperationsPage(self, pat_configured=has_pat)
+            page.apply_settings(self.settings)
             page.refreshRequested.connect(self.controller.refresh_operations)
             page.statusMessage.connect(self.show_toast)
+            page.launch_console.launchRequested.connect(lambda dry: self.controller.fire_cloud_scan(dry_run=dry))
+            page.launch_console.patSaveRequested.connect(self._save_dispatch_pat)
+            page.launch_console.patClearRequested.connect(self._clear_dispatch_pat)
             return page
         except ImportError:
             return StatePanel("Operations", "Initializing Operations workspace...")
@@ -412,6 +477,8 @@ class MainWindow(QMainWindow):
         self.controller.newsLoaded.connect(self._on_news_loaded)
         self.controller.operationsLoaded.connect(self._on_operations_loaded)
         self.controller.updatesChecked.connect(self._on_updates_checked)
+        self.controller.scanStatusUpdated.connect(self._on_scan_status_updated)
+        self.controller.scanCompleted.connect(self._on_scan_completed)
         self.controller.refreshStateChanged.connect(self._on_refresh_state)
         self.controller.refreshError.connect(self._on_refresh_error)
         self.controller.set_auto_refresh_minutes(self.settings.auto_refresh_minutes)
@@ -577,6 +644,109 @@ class MainWindow(QMainWindow):
         page = self._pages.get("operations")
         if page and hasattr(page, "update_operations"):
             page.update_operations(ops)
+        if not os.environ.get("PRAECURSOR_SKIP_INITIAL_FETCH") and isinstance(ops, dict):
+            for row in ops.get("rows") or []:
+                wf = str(row.get("file") or "")
+                st = str(row.get("status") or "").lower()
+                raw_id = str(row.get("run_id") or "")
+                if wf in (DAILY_SCAN_WORKFLOW, MODEL_LEARNING_WORKFLOW) and st in ACTIVE_RUN_STATUSES and raw_id.isdigit():
+                    self.controller.attach_active_scan(
+                        int(raw_id),
+                        workflow=wf,
+                        dry_run=False,
+                        locked=(wf != DAILY_SCAN_WORKFLOW),
+                    )
+                    break
+
+    def _save_dispatch_pat(self, token: str) -> None:
+        try:
+            self.controller.scan_launcher_service.save_pat(token)
+        except Exception as exc:
+            self.show_toast(f"Failed to encrypt PAT: {exc}", duration_ms=5000)
+            return
+        ops_page = self._pages.get("operations")
+        if ops_page and hasattr(ops_page, "launch_console"):
+            ops_page.launch_console.set_pat_configured(True)
+        self.show_toast("GitHub dispatch token encrypted and saved via Windows DPAPI.")
+
+    def _clear_dispatch_pat(self) -> None:
+        self.controller.scan_launcher_service.clear_pat()
+        ops_page = self._pages.get("operations")
+        if ops_page and hasattr(ops_page, "launch_console"):
+            ops_page.launch_console.set_pat_configured(False)
+        self.show_toast("Removed stored GitHub dispatch token.")
+
+    def _on_scan_elapsed_tick(self) -> None:
+        if not self._scan_live_active:
+            self._scan_elapsed_timer.stop()
+            return
+        secs = compute_elapsed_seconds(self._scan_started_at)
+        hms = format_hms(secs)
+        self.set_scan_live_state(True, f"SCAN // {hms}")
+        ops_page = self._pages.get("operations")
+        if ops_page and hasattr(ops_page, "launch_console"):
+            ops_page.launch_console.set_elapsed_seconds(secs)
+        ov_page = self._pages.get("overview")
+        if ov_page and hasattr(ov_page, "set_scan_telemetry"):
+            ov_page.set_scan_telemetry(True, f"SCAN // {hms}", self._scan_progress)
+
+    def _on_scan_status_updated(self, state: dict[str, Any]) -> None:
+        ops_page = self._pages.get("operations")
+        if ops_page and hasattr(ops_page, "update_scan_state"):
+            ops_page.update_scan_state(state)
+
+        state_name = str(state.get("state") or "").lower()
+        run_status = str(state.get("status") or "").lower()
+        active = state_name in ("dispatched", "queued", "running", "locked") and run_status != "completed"
+        self._scan_live_active = active
+        self._scan_progress = float(state.get("progress") or 0.0)
+
+        if state.get("started_at"):
+            self._scan_started_at = str(state["started_at"])
+
+        if active:
+            secs = compute_elapsed_seconds(self._scan_started_at)
+            hms = format_hms(secs)
+            self.set_scan_live_state(True, f"SCAN // {hms}")
+            if ops_page and hasattr(ops_page, "launch_console"):
+                ops_page.launch_console.set_elapsed_seconds(secs)
+            ov_page = self._pages.get("overview")
+            if ov_page and hasattr(ov_page, "set_scan_telemetry"):
+                ov_page.set_scan_telemetry(True, f"SCAN // {hms}", self._scan_progress)
+            if not self._scan_elapsed_timer.isActive():
+                self._scan_elapsed_timer.start()
+            if state_name == "dispatched":
+                mode_txt = "DRY RUN" if state.get("dry_run") else "LIVE"
+                self.show_toast(f"Cloud scan dispatched ({mode_txt}). Streaming GitHub Actions telemetry...")
+            elif state.get("locked") and state.get("lock_reason"):
+                self.show_toast(f"{state['lock_reason']} — attached to active run #{state.get('run_id', '—')}.")
+        else:
+            self._scan_elapsed_timer.stop()
+            self.set_scan_live_state(False)
+            ov_page = self._pages.get("overview")
+            if ov_page and hasattr(ov_page, "set_scan_telemetry"):
+                ov_page.set_scan_telemetry(False, "CLOUD SCAN // STANDBY", 0.0)
+            if state_name == "error" and state.get("error"):
+                self.show_toast(str(state["error"]), duration_ms=6000)
+
+    def _on_scan_completed(self, state: dict[str, Any]) -> None:
+        self._scan_live_active = False
+        self._scan_elapsed_timer.stop()
+        secs = compute_elapsed_seconds(self._scan_started_at)
+        ops_page = self._pages.get("operations")
+        if ops_page and hasattr(ops_page, "launch_console"):
+            ops_page.launch_console.set_elapsed_seconds(secs)
+        self.set_scan_live_state(False)
+        ov_page = self._pages.get("overview")
+        conclusion = str(state.get("conclusion") or "completed").lower()
+        if ov_page and hasattr(ov_page, "set_scan_telemetry"):
+            ov_page.set_scan_telemetry(False, "CLOUD SCAN // STANDBY", 100.0 if conclusion == "success" else 0.0)
+        if conclusion == "success" and not state.get("dry_run"):
+            self.show_toast("Cloud scan completed — refreshing workspace snapshot...", duration_ms=5000)
+        elif conclusion == "success":
+            self.show_toast("Cloud dry-run scan completed cleanly (no Telegram notifications sent).", duration_ms=5000)
+        else:
+            self.show_toast(f"Cloud scan ended with conclusion: {conclusion}", duration_ms=6000)
 
     def _on_refresh_state(self, busy: bool, text: str) -> None:
         self.refresh_btn.setEnabled(not busy)
@@ -697,6 +867,8 @@ class MainWindow(QMainWindow):
                     widget.set_window_minimized(minimized)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        self._scan_elapsed_timer.stop()
+        self.arm_launch_btn._pulse_timer.stop()
         geom = self.normalGeometry() if self.isMaximized() else self.geometry()
         self.settings.window_geometry = {
             "x": int(geom.x()),

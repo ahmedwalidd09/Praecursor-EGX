@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -21,8 +22,17 @@ _REDACT_PATTERNS = (
     re.compile(r"(Authorization\s*:\s*(?:Bearer|token)\s+)[^\s,'\"]+", re.IGNORECASE),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"(bot_token|token|password|secret|chat_id)\s*[:=]\s*['\"]?[^\s,'\"]+", re.IGNORECASE),
+    re.compile(
+        r'(["\'](?:access_token|refresh_token|client_secret|id_token|bot_token|token|password|secret|chat_id)["\']\s*:\s*["\'])[^"\'\r\n]+(["\'])',
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(access_token|refresh_token|client_secret|id_token|bot_token|token|password|secret|chat_id)\s*[:=]\s*['\"]?[^\s,'\"&}]+",
+        re.IGNORECASE,
+    ),
 )
+
+_SYMBOL_SANITIZE_RE = re.compile(r"[^A-Z0-9]")
 
 _DEFAULT_GEOMETRY: dict[str, Any] = {
     "x": None,
@@ -34,7 +44,7 @@ _DEFAULT_GEOMETRY: dict[str, Any] = {
 
 
 def redact_secrets(text: str) -> str:
-    """Strip bot tokens, GitHub PATs, bearer headers, and secret key-value literals from text."""
+    """Strip bot tokens, GitHub PATs, OAuth tokens, bearer headers, and secret key-value literals from text."""
     result = str(text or "")
     result = _REDACT_PATTERNS[0].sub(r"\1[REDACTED]", result)
     result = _REDACT_PATTERNS[1].sub("[REDACTED_BOT_TOKEN]", result)
@@ -42,7 +52,8 @@ def redact_secrets(text: str) -> str:
     result = _REDACT_PATTERNS[3].sub(r"\1[REDACTED]", result)
     result = _REDACT_PATTERNS[4].sub("[REDACTED_GH_PAT]", result)
     result = _REDACT_PATTERNS[5].sub("[REDACTED_GH_PAT]", result)
-    result = _REDACT_PATTERNS[6].sub(r"\1=[REDACTED]", result)
+    result = _REDACT_PATTERNS[6].sub(r"\1[REDACTED]\2", result)
+    result = _REDACT_PATTERNS[7].sub(r"\1=[REDACTED]", result)
     return result
 
 
@@ -128,6 +139,49 @@ def _default_reduced_motion() -> bool:
     return os_reduced_motion()
 
 
+def _clamp_int(value: Any, *, default: int, lo: int, hi: int) -> int:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        num = int(float(value)) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _clamp_float(value: Any, *, default: float, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _sanitize_watchlist(raw: Any, *, max_items: int = 20) -> list[str]:
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        sym = item.strip().upper()
+        if "." in sym:
+            sym = sym.split(".", 1)[0].strip()
+        sym = _SYMBOL_SANITIZE_RE.sub("", sym)
+        if not sym or len(sym) > 12 or sym in seen:
+            continue
+        seen.add(sym)
+        cleaned.append(sym)
+        if len(cleaned) >= max_items:
+            break
+    return cleaned
+
+
 @dataclass
 class DesktopSettings:
     """Persisted user preferences and layout state for Praecursor Desktop."""
@@ -151,12 +205,25 @@ class DesktopSettings:
     window_geometry: dict[str, Any] = field(default_factory=lambda: dict(_DEFAULT_GEOMETRY))
     candidate_splitter_sizes: list[int] = field(default_factory=lambda: [780, 420])
     chart_bars: int = 60
+    live_tick_accents: bool = False
+    halan_poll_seconds: int = 45
+    max_ticket_egp: float = 20000.0
+    scalp_target_net_pct: float = 3.5
+    scalp_stop_pct: float = 1.75
+    custom_watchlist: list[str] = field(default_factory=list)
+    excluded_symbols: list[str] = field(
+        default_factory=lambda: [
+            "APPC", "CID", "CPME", "DEIN", "EFAC", "EGSA", "FTNS", "GPIM", "IBCT",
+            "IEEC", "IRAX", "IRON", "MEGM", "MENA", "MKIT", "NBKE", "POCO", "RAKT",
+            "SEIG", "SEIGA", "SUCE", "TRTO", "UPMS", "UTOP", "VERT", "VLMR", "VLMRA",
+        ]
+    )
 
     def clamp_values(self) -> "DesktopSettings":
         if self.density not in ("compact", "standard", "comfortable"):
             self.density = "standard"
-        self.text_scale = max(0.85, min(1.5, float(self.text_scale or 1.0)))
-        self.auto_refresh_minutes = max(0, min(120, int(self.auto_refresh_minutes or 0)))
+        self.text_scale = _clamp_float(self.text_scale, default=1.0, lo=0.85, hi=1.5)
+        self.auto_refresh_minutes = _clamp_int(self.auto_refresh_minutes, default=15, lo=0, hi=120)
         self.reduced_motion = bool(self.reduced_motion)
         if self.chart_theme not in ("tactical_dark", "paper_light"):
             self.chart_theme = "tactical_dark"
@@ -166,6 +233,13 @@ class DesktopSettings:
             self.chart_bars = 60
         if not isinstance(self.window_geometry, dict):
             self.window_geometry = dict(_DEFAULT_GEOMETRY)
+        self.live_tick_accents = bool(self.live_tick_accents)
+        self.halan_poll_seconds = _clamp_int(self.halan_poll_seconds, default=45, lo=30, hi=300)
+        self.max_ticket_egp = _clamp_float(self.max_ticket_egp, default=20000.0, lo=500.0, hi=500000.0)
+        self.scalp_target_net_pct = _clamp_float(self.scalp_target_net_pct, default=3.5, lo=1.0, hi=8.0)
+        self.scalp_stop_pct = _clamp_float(self.scalp_stop_pct, default=1.75, lo=0.5, hi=5.0)
+        self.custom_watchlist = _sanitize_watchlist(self.custom_watchlist, max_items=20)
+        self.excluded_symbols = _sanitize_watchlist(self.excluded_symbols, max_items=250)
         return self
 
 

@@ -39,6 +39,12 @@ COLORS = {
     "chart_dark_secondary": "#9A9A9A",
 }
 
+LIVE_ACCENTS: dict[str, str] = {
+    "up": "#39D98A",
+    "down": "#F05454",
+    "warn": "#F2C94C",
+}
+
 SPACING = (4, 8, 12, 16, 20, 24, 32)
 RADII = {"control": 0, "panel": 0, "dialog": 0}
 
@@ -374,7 +380,7 @@ QPushButton#NavItem[active="true"] {{
 QPushButton#NavItem[active="true"]:hover {{
     background-color: {c["silver_hover"]};
 }}
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextBrowser {{
     background-color: {c["surface"]};
     color: {c["text_primary"]};
     border: 1px solid {c["control_border"]};
@@ -385,8 +391,16 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser {{
     selection-background-color: {c["silver"]};
     selection-color: {c["on_silver"]};
 }}
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus, QTextBrowser:focus {{
     border: 2px solid {c["focus_ring"]};
+}}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    background-color: {c["surface_raised"]};
+    border-left: 1px solid {c["divider"]};
+    width: 18px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
+    background-color: {c["surface_hover"]};
 }}
 QComboBox::drop-down {{
     border: 0;

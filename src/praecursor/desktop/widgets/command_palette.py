@@ -39,6 +39,7 @@ class CommandPalette(QDialog):
     """Tactical monochrome chamfered command palette for jumping to workspaces, symbols, or safe actions."""
 
     commandChosen = Signal(str, str)
+    terminalSymbolRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -102,8 +103,24 @@ class CommandPalette(QDialog):
 
     def populate(self, signals: list[dict[str, Any]] | None = None) -> None:
         entries: list[PaletteEntry] = []
+        seen_routes = {r.route_id for r in ROUTES}
+        if "terminal" not in seen_routes:
+            entries.append(
+                PaletteEntry(
+                    kind="route",
+                    payload="terminal",
+                    label="Go to Terminal (00_TERMINAL)",
+                    hint="Ctrl+0",
+                    search_text="terminal 00_terminal live l2 intraday telda scalp order book",
+                )
+            )
         for route in ROUTES:
-            extra = " arm launch scan missile console" if route.route_id == "operations" else ""
+            if route.route_id == "terminal":
+                extra = " 00_terminal live l2 intraday telda scalp order book"
+            elif route.route_id == "operations":
+                extra = " arm launch scan missile console"
+            else:
+                extra = ""
             entries.append(
                 PaletteEntry(
                     kind="route",
@@ -135,14 +152,25 @@ class CommandPalette(QDialog):
                         search_text=f"{sym} {comp} candidate chart {rank_txt}".lower(),
                     )
                 )
+                entries.append(
+                    PaletteEntry(
+                        kind="terminal_symbol",
+                        payload=sym,
+                        label=f"{sym} — Open in Terminal (Live L2)",
+                        hint="00_TERMINAL",
+                        search_text=f"{sym} {comp} terminal live l2 order book scalp telda".lower(),
+                    )
+                )
         self._entries = entries
         self.query_input.clear()
         self._apply_filter("")
 
     def _apply_filter(self, text: str) -> None:
-        needle = text.strip().lower()
+        tokens = [tok for tok in text.strip().lower().split() if tok]
         self.results_list.clear()
-        matches = [e for e in self._entries if not needle or needle in e.search_text]
+        matches = [
+            e for e in self._entries if not tokens or all(tok in e.search_text for tok in tokens)
+        ]
         for entry in matches[:40]:
             item = QListWidgetItem(f"{entry.label}   [{entry.hint}]")
             item.setData(Qt.ItemDataRole.UserRole, (entry.kind, entry.payload))
@@ -153,7 +181,11 @@ class CommandPalette(QDialog):
     def _activate_item(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(data, tuple) and len(data) == 2:
-            self.commandChosen.emit(str(data[0]), str(data[1]))
+            kind, payload = str(data[0]), str(data[1])
+            if kind == "terminal_symbol":
+                self.terminalSymbolRequested.emit(payload)
+            else:
+                self.commandChosen.emit(kind, payload)
             self.accept()
 
     def eventFilter(self, watched, event) -> bool:

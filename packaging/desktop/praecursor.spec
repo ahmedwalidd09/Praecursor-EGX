@@ -63,6 +63,9 @@ a = Analysis(
     datas=datas,
     hiddenimports=[
         "praecursor.desktop.app",
+        "praecursor.desktop.services.halan_live",
+        "praecursor.desktop.services.intraday_scalp",
+        "praecursor.desktop.services.claude_telda_bridge",
         "praecursor.reporting.workspace_snapshot",
         "praecursor.reporting.news",
         "praecursor.security.access_gate",

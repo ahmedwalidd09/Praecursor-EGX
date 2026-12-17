@@ -40,8 +40,8 @@ def test_no_webengine_or_opengl_imported_in_desktop_runtime(qt_app, isolated_env
         assert "PySide6.QtWebEngineWidgets" not in sys.modules
         assert "PySide6.QtWebEngineCore" not in sys.modules
         assert "PySide6.QtOpenGLWidgets" not in sys.modules
-        assert len(win._pages) == 7
-        assert len(ROUTES) == 7
+        assert len(win._pages) == 8
+        assert len(ROUTES) == 8
     finally:
         win.close()
         win.deleteLater()
@@ -52,18 +52,41 @@ def test_fui_settings_defaults_clamping_and_persistence(isolated_env):
     defaults = DesktopSettings()
     assert defaults.reduced_motion is os_reduced_motion()
     assert defaults.chart_theme == "tactical_dark"
+    assert defaults.live_tick_accents is False
+    assert defaults.halan_poll_seconds == 45
+    assert defaults.max_ticket_egp == 20000.0
+    assert defaults.scalp_target_net_pct == 3.5
+    assert defaults.scalp_stop_pct == 1.75
+    assert len(defaults.excluded_symbols) == 27
+    assert "IRON" in defaults.excluded_symbols and "VLMR" in defaults.excluded_symbols
 
     defaults.reduced_motion = True
     defaults.chart_theme = "paper_light"
+    defaults.live_tick_accents = True
+    defaults.halan_poll_seconds = 60
+    defaults.max_ticket_egp = 15000.0
+    defaults.scalp_target_net_pct = 4.0
+    defaults.scalp_stop_pct = 2.0
+    defaults.custom_watchlist = ["comi", "tmgh", "COMI"]
     save_settings(defaults)
     loaded, notice = load_settings()
     assert notice is None
     assert loaded.reduced_motion is True
     assert loaded.chart_theme == "paper_light"
+    assert loaded.live_tick_accents is True
+    assert loaded.halan_poll_seconds == 60
+    assert loaded.max_ticket_egp == 15000.0
+    assert loaded.scalp_target_net_pct == 4.0
+    assert loaded.scalp_stop_pct == 2.0
+    assert loaded.custom_watchlist == ["COMI", "TMGH"]
 
     loaded.chart_theme = "invalid_theme"
+    loaded.halan_poll_seconds = 10
+    loaded.custom_watchlist = [f"SYM{i:02d}" for i in range(30)]
     loaded.clamp_values()
     assert loaded.chart_theme == "tactical_dark"
+    assert loaded.halan_poll_seconds == 30
+    assert len(loaded.custom_watchlist) == 20
 
 
 def test_accessible_names_and_keyboard_navigation(qt_app, isolated_env, sample_snapshot, sample_news):
@@ -82,12 +105,22 @@ def test_accessible_names_and_keyboard_navigation(qt_app, isolated_env, sample_s
         assert win.search_trigger_btn.accessibleName()
         assert win.arm_launch_btn.accessibleName()
         assert win.session_strip.accessibleName()
+        assert win.live_tape_strip.accessibleName()
 
         # Verify keyboard switching across every workspace cleanly
         for route in ROUTES:
             win.navigate_to(route.route_id)
             qt_app.processEvents()
             assert win.page_title.text() == route.label
+
+        # Verify Ctrl+0 shortcut routes to 00_TERMINAL
+        win.navigate_to("overview")
+        qt_app.processEvents()
+        assert win.route_code_label.text().startswith("01_OVERVIEW")
+        QTest.keyClick(win, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+        qt_app.processEvents()
+        assert win.page_title.text() == "Terminal"
+        assert win.route_code_label.text().startswith("00_TERMINAL")
 
         # Quick ARM / LAUNCH SCAN trigger routes directly to operations
         win.navigate_to("overview")

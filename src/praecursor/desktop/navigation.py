@@ -1,4 +1,4 @@
-"""Stable workspace route registry for the left navigation rail and Ctrl+1..7."""
+"""Stable workspace route registry for the left navigation rail and Ctrl+0..7."""
 from dataclasses import dataclass
 
 
@@ -12,6 +12,7 @@ class WorkspaceRoute:
 
 
 ROUTES: tuple[WorkspaceRoute, ...] = (
+    WorkspaceRoute("terminal", "Terminal", "terminal", "Ctrl+0", "Live Halan tape, L2 order book, T+0 scalp radar, and Telda ticket desk"),
     WorkspaceRoute("overview", "Overview", "overview", "Ctrl+1", "Session summary, original top five, and attention items"),
     WorkspaceRoute("candidates", "Candidates", "candidates", "Ctrl+2", "Saved shortlist, levels, chart instrument, and eligibility"),
     WorkspaceRoute("history", "Prediction history", "history", "Ctrl+3", "Frozen predictions compared against actual market outcomes"),

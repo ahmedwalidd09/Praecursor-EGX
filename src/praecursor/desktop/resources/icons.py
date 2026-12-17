@@ -13,6 +13,11 @@ from PySide6.QtSvg import QSvgRenderer
 from praecursor.desktop.theme import COLORS
 
 _ICON_PATHS: dict[str, str] = {
+    "terminal": (
+        '<rect x="3" y="4" width="18" height="16" rx="1.5"/>'
+        '<polyline points="7 10 10.5 13 7 16"/>'
+        '<line x1="12.5" y1="16" x2="17" y2="16"/>'
+    ),
     "overview": (
         '<rect x="3" y="3" width="7" height="7" rx="1"/>'
         '<rect x="14" y="3" width="7" height="7" rx="1"/>'

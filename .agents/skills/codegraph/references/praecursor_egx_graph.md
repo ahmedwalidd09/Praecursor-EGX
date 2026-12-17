@@ -46,18 +46,23 @@ Exact mapping from `src/praecursor/ml/features.py` (`INDICATOR_TO_FEATURE`):
 
 ---
 
-## 2. Native Windows Desktop Module Map (`src/praecursor/desktop/`, `v0.5.0`)
+## 2. Native Windows Desktop Module Map (`src/praecursor/desktop/`, `v0.8.0`)
 
-- **Entry & Window**: `app.py` (DI hooks `access_checker`, `gate_factory`; single-instance focus), `main_window.py`, `navigation.py`, `theme.py` (charcoal/silver tokens, slim 10px monochrome scrollbars, and `#E5E5E5` plot canvas).
+- **Entry & Window**: `app.py` (DI hooks `access_checker`, `gate_factory`; single-instance focus), `main_window.py`, `navigation.py` (`Ctrl+0..Ctrl+7`, 8 workspaces), `theme.py` (Tactical Monochrome FUI `COLORS` strict `R == G == B` + separate opt-in `LIVE_ACCENTS`, slim scrollbars, `#050505`/`#E5E5E5` plot canvases).
 - **Controllers & Services**:
-  - `controllers/workspace.py` (`QThreadPool` async sync + shutdown cancellation)
+  - `controllers/workspace.py` (`QThreadPool` async sync, WAF-safe live Halan poll timer paused on close/minimize, OAuth cancel, Claude bridge dispatch, shutdown cancellation)
   - `services/workspace.py` (`WorkspaceDataService`, validates caches via `workspace_snapshot.decode()`)
+  - `services/halan_live.py` (`HalanLiveClient`, `HalanTokenVault` DPAPI `halan_oauth.bin`, `WafRateGuard`, PKCE+DCR loopback OAuth, Streamable HTTP MCP, `.CA` resolver, `NOPL` L3->L2 book, order-number aggressor tape & 5m candles, Category A T+0 cache)
+  - `services/intraday_scalp.py` (`ScalpConfig`, `ScalpSignal`, `build_sniper_watchlist`, `evaluate_intraday_scalp`, `evaluate_eod_plan_live`, `IntradayShadowLedger` — strictly isolated from EOD scoring)
+  - `services/claude_telda_bridge.py` (`TradeTicket`, `validate_ticket`, Mode A `claude.ai/new?q=...` deep-link, Mode B isolated `CLAUDE_CONFIG_DIR` `claude -p` pipe, `LocalBlotterStore`)
   - `services/news.py` (`NewsDataService`, `summary_kind` provenance & local RSS boundary)
   - `services/operations.py` (`WORKFLOW_CATALOG`, UTC→`Africa/Cairo` DST/rollover, 2 MB GitHub API cap + per-workflow fallback)
-  - `services/settings.py` (`%LOCALAPPDATA%\Praecursor\` / `PRAECURSOR_DATA_DIR`)
+  - `services/scan_launcher.py` (DPAPI `gh_dispatch.bin`, collision lock, 5-stage GitHub Actions launch console)
+  - `services/updates.py` (opt-in read-only `releases/latest` check)
+  - `services/settings.py` (`%LOCALAPPDATA%\Praecursor\` / `PRAECURSOR_DATA_DIR`, `redact_secrets()`)
 - **Models**: `models/candidates.py`, `models/history.py` (`outcome_category`, `(run_id, session, symbol, horizon)` identity), `models/news.py`.
-- **Pages**: `pages/overview.py`, `candidates.py`, `history.py`, `research.py`, `news.py`, `operations.py`, `settings.py`.
-- **Widgets**: `widgets/price_chart.py` (native `QPainter` candlesticks + volume + `bar[6]` agreeing sources), `candidate_detail.py`, `access_dialog.py` (off-thread Telegram PIN + 30s cooldown), `session_strip.py`, `command_palette.py`, `navigation_rail.py`, `state_panel.py`, `source_badge.py`.
+- **Pages**: `pages/terminal.py` (`00_TERMINAL`), `overview.py`, `candidates.py` (live Halan plan overlay), `history.py`, `research.py`, `news.py`, `operations.py`, `settings.py` (`07_CONFIG` incl. Halan OAuth & Claude→Telda bridge).
+- **Widgets**: `widgets/price_chart.py`, `orderbook_widget.py` (L2 depth), `live_tape_strip.py`, `telda_ticket_drawer.py` (hinged safety cover), `scan_launcher.py`, `fui_primitives.py`, `fui_wireframe.py`, `candidate_detail.py`, `access_dialog.py`, `session_strip.py`, `command_palette.py`, `navigation_rail.py`, `state_panel.py`, `source_badge.py`.
 
 ---
 

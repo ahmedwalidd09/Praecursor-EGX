@@ -36,7 +36,12 @@ from PySide6.QtWidgets import (
 
 from praecursor.desktop.controllers.workspace import WorkspaceController
 from praecursor.desktop.navigation import ROUTE_MAP, ROUTES
+from praecursor.desktop.pages.terminal import TerminalPage
 from praecursor.desktop.resources.icons import app_icon, nav_icon, nav_icon_size
+from praecursor.desktop.services.claude_telda_bridge import (
+    build_login_command,
+    validate_claude_url,
+)
 from praecursor.desktop.services.scan_launcher import (
     ACTIVE_RUN_STATUSES,
     DAILY_SCAN_WORKFLOW,
@@ -46,12 +51,14 @@ from praecursor.desktop.services.scan_launcher import (
 from praecursor.desktop.services.settings import (
     DesktopSettings,
     clamp_window_geometry,
+    redact_secrets,
     save_settings,
 )
 from praecursor.desktop.services.updates import validate_release_url
 from praecursor.desktop.theme import COLORS, apply_theme, heading_font, mono_font
 from praecursor.desktop.widgets.command_palette import CommandPalette
 from praecursor.desktop.widgets.fui_primitives import draw_hazard_stripes
+from praecursor.desktop.widgets.live_tape_strip import LiveTapeStrip
 from praecursor.desktop.widgets.navigation_rail import NavigationRail
 from praecursor.desktop.widgets.scan_launcher import format_hms
 from praecursor.desktop.widgets.session_strip import SessionStrip
@@ -60,6 +67,7 @@ from praecursor.desktop.widgets.state_panel import StatePanel
 _LOG = logging.getLogger("praecursor.desktop.window")
 
 _ROUTE_TELEMETRY_CODES: dict[str, str] = {
+    "terminal": "00_TERMINAL",
     "overview": "01_OVERVIEW",
     "candidates": "02_CANDIDATES",
     "history": "03_HISTORY",
@@ -199,6 +207,9 @@ class MainWindow(QMainWindow):
         self._snapshot: dict[str, Any] | None = None
         self._news: dict[str, Any] | None = None
         self._operations: dict[str, Any] | None = None
+        self._live_market_open: dict[str, Any] | None = None
+        self._live_activity: dict[str, Any] | None = None
+        self._live_indices: list[dict[str, Any]] = []
         self._route_history: list[str] = []
         self._current_route = settings.last_route if settings.last_route in ROUTE_MAP else "overview"
         self._manual_rail_override: bool | None = None
@@ -299,6 +310,15 @@ class MainWindow(QMainWindow):
         self.session_strip = SessionStrip(self)
         content_layout.addWidget(self.session_strip)
 
+        self.live_tape_strip = LiveTapeStrip(
+            live_tick_accents=bool(getattr(settings, "live_tick_accents", False)),
+            parent=self,
+        )
+        self.live_tape_strip.tickerSubmitted.connect(self._open_symbol_in_terminal)
+        self.live_tape_strip.connectHalanRequested.connect(self._on_live_tape_halan_clicked)
+        self.live_tape_strip.terminalRequested.connect(lambda: self.navigate_to("terminal"))
+        content_layout.addWidget(self.live_tape_strip)
+
         # Subtle dismissible monochrome banner shown only when a newer stable GitHub Release exists
         self.update_banner = QFrame()
         self.update_banner.setObjectName("BannerFrame")
@@ -368,12 +388,35 @@ class MainWindow(QMainWindow):
         self._wire_controller()
         self._register_shortcuts()
 
+        # Initialize offline live tape / Halan / Terminal indicators and load local blotter (zero network I/O)
+        halan_connected = bool(
+            hasattr(self.controller, "halan_client") and self.controller.halan_client.has_tokens()
+        )
+        init_halan_state = "CONNECTED" if halan_connected else "OFFLINE"
+        self.live_tape_strip.set_market_state(None, None, [], halan_status=init_halan_state)
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_live_overview"):
+            term_page.set_live_overview(None, None, [], halan_status=init_halan_state)
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_halan_status"):
+            settings_page.set_halan_status(
+                {
+                    "connected": halan_connected,
+                    "status": "CONNECTED" if halan_connected else "DISCONNECTED",
+                    "message": "",
+                    "expires_at": None,
+                }
+            )
+        if hasattr(self.controller, "refresh_blotter"):
+            self.controller.refresh_blotter()
+
         self.navigate_to(self._current_route, record_history=False)
         if startup_notice:
             self.show_toast(startup_notice, duration_ms=7000)
 
     def _build_pages(self) -> None:
         builders = {
+            "terminal": self._make_terminal_page,
             "overview": self._make_overview_page,
             "candidates": self._make_candidates_page,
             "history": self._make_history_page,
@@ -386,6 +429,20 @@ class MainWindow(QMainWindow):
             widget = builders[route.route_id]()
             self._pages[route.route_id] = widget
             self.stack.addWidget(widget)
+
+    def _make_terminal_page(self) -> QWidget:
+        page = TerminalPage(self.settings, self)
+        page.tickerLookupRequested.connect(self.controller.lookup_live_security)
+        page.refreshLiveRequested.connect(lambda: self.controller.refresh_live_market(force=True))
+        page.connectHalanRequested.connect(self.controller.connect_halan_oauth)
+        page.sendWebTicketRequested.connect(self.controller.dispatch_web_ticket)
+        page.sendCliTicketRequested.connect(self.controller.dispatch_cli_ticket)
+        page.logShadowRequested.connect(self.controller.log_shadow_signal)
+        page.addPositionRequested.connect(self.controller.add_blotter_position)
+        page.closePositionRequested.connect(self.controller.close_blotter_position)
+        page.openCandidatesRequested.connect(self.open_candidate_symbol)
+        page.statusMessage.connect(self.show_toast)
+        return page
 
     def _make_overview_page(self) -> QWidget:
         try:
@@ -406,6 +463,7 @@ class MainWindow(QMainWindow):
             page = CandidatesPage(self.settings, self)
             page.openHistoryRequested.connect(self.open_history_symbol)
             page.openOperationsRequested.connect(lambda: self.navigate_to("operations"))
+            page.openTerminalRequested.connect(self._open_symbol_in_terminal)
             page.statusMessage.connect(self.show_toast)
             page.splitterMoved.connect(self._on_candidate_splitter_moved)
             return page
@@ -470,13 +528,27 @@ class MainWindow(QMainWindow):
                 hasattr(self.controller, "scan_launcher_service")
                 and self.controller.scan_launcher_service.has_pat()
             )
-            page = SettingsPage(self.settings, self, pat_configured=has_pat)
+            halan_connected = bool(
+                hasattr(self.controller, "halan_client")
+                and self.controller.halan_client.has_tokens()
+            )
+            page = SettingsPage(
+                self.settings,
+                self,
+                pat_configured=has_pat,
+                halan_connected=halan_connected,
+            )
             page.settingsApplied.connect(self._apply_live_settings)
             page.clearCacheRequested.connect(self._clear_caches)
             page.checkUpdatesRequested.connect(self._check_for_updates)
             page.patSaveRequested.connect(self._save_dispatch_pat)
             page.patTestRequested.connect(self._test_dispatch_pat)
             page.patClearRequested.connect(self._clear_dispatch_pat)
+            page.halanConnectRequested.connect(self.controller.connect_halan_oauth)
+            page.halanTestRequested.connect(self.controller.test_halan_connection)
+            page.halanDisconnectRequested.connect(self.controller.disconnect_halan)
+            page.claudeProbeRequested.connect(self.controller.probe_claude_bridge)
+            page.claudeCopyLoginRequested.connect(self._copy_claude_login_command)
             page.statusMessage.connect(self.show_toast)
             return page
         except ImportError:
@@ -492,7 +564,15 @@ class MainWindow(QMainWindow):
         self.controller.scanCompleted.connect(self._on_scan_completed)
         self.controller.refreshStateChanged.connect(self._on_refresh_state)
         self.controller.refreshError.connect(self._on_refresh_error)
-        self.controller.set_auto_refresh_minutes(self.settings.auto_refresh_minutes)
+        self.controller.liveOverviewUpdated.connect(self._on_live_overview_updated)
+        self.controller.sniperWatchlistUpdated.connect(self._on_sniper_watchlist_updated)
+        self.controller.liveQuotesUpdated.connect(self._on_live_quotes_updated)
+        self.controller.liveSecurityLoaded.connect(self._on_live_security_loaded)
+        self.controller.halanAuthUpdated.connect(self._on_halan_auth_updated)
+        self.controller.claudeBridgeUpdated.connect(self._on_claude_bridge_updated)
+        self.controller.blotterUpdated.connect(self._on_blotter_updated)
+        self.controller.ticketDispatched.connect(self._on_ticket_dispatched)
+        self.controller.apply_settings(self.settings)
 
     def _register_shortcuts(self) -> None:
         palette_sc = QShortcut(QKeySequence("Ctrl+K"), self)
@@ -500,6 +580,9 @@ class MainWindow(QMainWindow):
 
         find_sc = QShortcut(QKeySequence("Ctrl+F"), self)
         find_sc.activated.connect(self._focus_active_search)
+
+        terminal_sc = QShortcut(QKeySequence("Ctrl+T"), self)
+        terminal_sc.activated.connect(lambda: self.navigate_to("terminal"))
 
         refresh_sc = QShortcut(QKeySequence("F5"), self)
         refresh_sc.activated.connect(lambda: self.controller.refresh_all(force=True))
@@ -510,9 +593,10 @@ class MainWindow(QMainWindow):
         esc_sc = QShortcut(QKeySequence("Escape"), self)
         esc_sc.activated.connect(self._handle_escape)
 
-        for idx, route in enumerate(ROUTES, start=1):
-            sc = QShortcut(QKeySequence(f"Ctrl+{idx}"), self)
-            sc.activated.connect(lambda r=route.route_id: self.navigate_to(r))
+        for route in ROUTES:
+            if route.shortcut:
+                sc = QShortcut(QKeySequence(route.shortcut), self)
+                sc.activated.connect(lambda r=route.route_id: self.navigate_to(r))
 
     def navigate_to(self, route_key: str, *, record_history: bool = True) -> None:
         if route_key not in self._pages:
@@ -557,9 +641,30 @@ class MainWindow(QMainWindow):
         if hasattr(page, "filter_symbol"):
             page.filter_symbol(symbol)
 
+    def _open_symbol_in_terminal(self, query: str) -> None:
+        clean = str(query or "").strip()
+        self.navigate_to("terminal")
+        if clean:
+            self.controller.lookup_live_security(clean)
+
+    def _on_live_tape_halan_clicked(self) -> None:
+        if hasattr(self.controller, "halan_client") and self.controller.halan_client.has_tokens():
+            self.navigate_to("terminal")
+        else:
+            self.controller.connect_halan_oauth()
+
+    def _copy_claude_login_command(self) -> None:
+        cmd = build_login_command()
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(cmd)
+        self.show_toast("Copied isolated Claude /login PowerShell command to clipboard.")
+        self._status_left.setText("Copied isolated Claude /login command to clipboard")
+
     def open_command_palette(self) -> None:
         palette = CommandPalette(self)
         palette.commandChosen.connect(self._on_palette_command)
+        palette.terminalSymbolRequested.connect(self._open_symbol_in_terminal)
         signals = (self._snapshot or {}).get("signals") if self._snapshot else []
         palette.exec_palette(signals)
 
@@ -634,6 +739,8 @@ class MainWindow(QMainWindow):
         for page in self._pages.values():
             if hasattr(page, "update_snapshot"):
                 page.update_snapshot(snapshot)
+            elif hasattr(page, "set_snapshot"):
+                page.set_snapshot(snapshot)
         source_mode = snapshot.get("source_mode") or "Loaded"
         count = len(snapshot.get("signals") or [])
         if source_mode == "Unavailable" and snapshot.get("sync_error"):
@@ -783,7 +890,132 @@ class MainWindow(QMainWindow):
         self._status_left.setText(text if busy else self._status_left.text())
 
     def _on_refresh_error(self, kind: str, error_text: str) -> None:
-        self.show_toast(f"Refresh note ({kind}): {error_text}", duration_ms=6000)
+        self.show_toast(f"Refresh note ({kind}): {redact_secrets(error_text)}", duration_ms=6000)
+
+    def _on_live_overview_updated(self, data: dict[str, Any]) -> None:
+        d = data if isinstance(data, dict) else {}
+        market_open = d.get("market_open")
+        activity = d.get("activity")
+        indices = list(d.get("indices") or [])
+        halan_status = str(d.get("halan_status") or "OFFLINE")
+        self._live_market_open = market_open if isinstance(market_open, dict) else None
+        self._live_activity = activity if isinstance(activity, dict) else None
+        self._live_indices = indices
+        self.live_tape_strip.set_market_state(
+            self._live_market_open,
+            self._live_activity,
+            self._live_indices,
+            halan_status=halan_status,
+        )
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_live_overview"):
+            term_page.set_live_overview(
+                self._live_market_open,
+                self._live_activity,
+                self._live_indices,
+                halan_status=halan_status,
+            )
+
+    def _on_sniper_watchlist_updated(self, rows: list[dict[str, Any]]) -> None:
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_sniper_watchlist"):
+            term_page.set_sniper_watchlist(rows)
+
+    def _on_live_quotes_updated(self, quotes: dict[str, dict[str, Any]]) -> None:
+        cand_page = self._pages.get("candidates")
+        if cand_page and hasattr(cand_page, "set_live_quotes"):
+            cand_page.set_live_quotes(quotes)
+
+    def _on_live_security_loaded(self, bundle: dict[str, Any]) -> None:
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_active_security"):
+            term_page.set_active_security(bundle)
+        sym = str((bundle or {}).get("symbol") or "").strip().upper()
+        if sym:
+            self._status_left.setText(f"00_TERMINAL · Loaded live L2 & tape for {sym}")
+
+    def _on_halan_auth_updated(self, status: dict[str, Any]) -> None:
+        d = status if isinstance(status, dict) else {}
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_halan_status"):
+            settings_page.set_halan_status(d)
+        raw_st = str(d.get("status") or ("CONNECTED" if d.get("connected") else "OFFLINE"))
+        self.live_tape_strip.set_market_state(
+            self._live_market_open,
+            self._live_activity,
+            self._live_indices,
+            halan_status=raw_st,
+        )
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_live_overview"):
+            term_page.set_live_overview(
+                self._live_market_open,
+                self._live_activity,
+                self._live_indices,
+                halan_status=raw_st,
+            )
+        msg = redact_secrets(str(d.get("message") or "").strip())
+        if msg:
+            self._status_left.setText(f"Halan · {msg}")
+
+    def _on_claude_bridge_updated(self, status: dict[str, Any]) -> None:
+        d = status if isinstance(status, dict) else {}
+        settings_page = self._pages.get("settings")
+        if settings_page and hasattr(settings_page, "set_claude_bridge_status"):
+            settings_page.set_claude_bridge_status(d)
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_bridge_status"):
+            term_page.set_bridge_status(
+                bool(d.get("logged_in")),
+                bool(d.get("telda_detected")),
+                redact_secrets(str(d.get("message") or "")),
+            )
+        msg = redact_secrets(str(d.get("message") or "").strip())
+        if msg:
+            self._status_left.setText(f"Claude Bridge · {msg}")
+
+    def _on_blotter_updated(self, data: dict[str, Any]) -> None:
+        d = data if isinstance(data, dict) else {}
+        term_page = self._pages.get("terminal")
+        if term_page and hasattr(term_page, "set_blotter_state"):
+            term_page.set_blotter_state(
+                list(d.get("tickets") or []),
+                list(d.get("positions") or []),
+                dict(d.get("shadow_summary") or {}),
+                list(d.get("shadow_entries") or []),
+            )
+
+    def _on_ticket_dispatched(self, result: dict[str, Any]) -> None:
+        d = result if isinstance(result, dict) else {}
+        mode = str(d.get("mode") or "").strip().lower()
+        ok = bool(d.get("ok"))
+        msg = redact_secrets(str(d.get("message") or "").strip())
+        if mode == "web" and ok and d.get("url"):
+            try:
+                valid_url = validate_claude_url(str(d["url"]))
+            except ValueError as exc:
+                err_txt = f"Blocked unsafe Claude URL: {exc}"
+                self.show_toast(err_txt, duration_ms=6000)
+                self._status_left.setText(err_txt)
+                return
+            prompt = str(d.get("prompt") or "")
+            if prompt:
+                cb = QApplication.clipboard()
+                if cb is not None:
+                    cb.setText(prompt)
+            QDesktopServices.openUrl(QUrl(valid_url))
+            toast_txt = msg or "Opened Telda LIMIT ticket in Claude Web (prompt copied to clipboard)."
+            self.show_toast(toast_txt, duration_ms=6000)
+            self._status_left.setText(toast_txt)
+            return
+        if mode == "cli":
+            summary = msg or ("Telda CLI ticket dispatched." if ok else "Telda CLI ticket dispatch failed.")
+            self.show_toast(summary, duration_ms=6000)
+            self._status_left.setText(summary)
+            return
+        err_msg = msg or "Telda ticket dispatch rejected."
+        self.show_toast(err_msg, duration_ms=6000)
+        self._status_left.setText(err_msg)
 
     def _check_for_updates(self) -> None:
         settings_page = self._pages.get("settings")
@@ -843,7 +1075,8 @@ class MainWindow(QMainWindow):
                 touch_friendly=updated.touch_friendly,
             )
         self.rail.set_touch_friendly(updated.touch_friendly)
-        self.controller.set_auto_refresh_minutes(updated.auto_refresh_minutes)
+        self.controller.apply_settings(updated)
+        self.live_tape_strip.set_live_accents(bool(getattr(updated, "live_tick_accents", False)))
         for page in self._pages.values():
             if hasattr(page, "apply_settings"):
                 page.apply_settings(updated)
@@ -897,8 +1130,12 @@ class MainWindow(QMainWindow):
                     widget.set_window_minimized(minimized)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self._scan_elapsed_timer.stop()
-        self.arm_launch_btn._pulse_timer.stop()
+        if hasattr(self, "_scan_elapsed_timer"):
+            self._scan_elapsed_timer.stop()
+        if hasattr(self, "_toast_timer"):
+            self._toast_timer.stop()
+        if hasattr(self, "arm_launch_btn") and hasattr(self.arm_launch_btn, "_pulse_timer"):
+            self.arm_launch_btn._pulse_timer.stop()
         geom = self.normalGeometry() if self.isMaximized() else self.geometry()
         self.settings.window_geometry = {
             "x": int(geom.x()),
@@ -907,11 +1144,13 @@ class MainWindow(QMainWindow):
             "height": int(geom.height()),
             "maximized": bool(self.isMaximized()),
         }
-        self.settings.rail_collapsed = self.rail.is_collapsed()
+        if hasattr(self, "rail"):
+            self.settings.rail_collapsed = self.rail.is_collapsed()
         self.settings.last_route = self._current_route
         try:
             save_settings(self.settings)
         except Exception as exc:
             _LOG.warning("Failed to save settings on close: %s", exc)
-        self.controller.shutdown(timeout_ms=2500)
+        if hasattr(self, "controller"):
+            self.controller.shutdown(timeout_ms=2500)
         event.accept()

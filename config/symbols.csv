@@ -100,14 +100,14 @@ UNIP,Universal For Paper and Packaging Materials (Unipack,UNIP.CA,UNIP,General,T
 VLMR,Valmore Holding,VLMR.CA,VLMR,General,False
 VLMRA,Valmore Holding-EGP,VLMRA.CA,VLMRA,General,False
 ZMID,Zahraa Maadi Investment & Development,ZMID.CA,ZMID,General,True
-SUCE,Suez Cement Co.,SUCE.CA,SUCE,General,True
-CID,Chemical Dev Ind Egp10,CID.CA,CID,General,True
+SUCE,Suez Cement Co.,SUCE.CA,SUCE,General,False
+CID,Chemical Dev Ind Egp10,CID.CA,CID,General,False
 AIH,Arabia Investments Holding SAE,AIH.CA,AIHC,General,True
 ICID,International Company for Investment & Development,ICID.CA,ICID,General,True
 NINH,Nozha International Hospital,NINH.CA,NINH,General,True
 TWSA,TAWASOA FOR FACTORING,TWSA.CA,TWSA,General,True
 ADPC,Arab Dairy Products Co. Arab Dairy - Panda,ADPC.CA,ADPC,General,True
-VERT,Vertika for Industry & Trade,VERT.CA,VERT,General,True
+VERT,Vertika for Industry & Trade,VERT.CA,VERT,General,False
 ALEX,Alexandria Cement Co.,ALEX.CA,ALEX,General,True
 CEFM,Middle Egypt Flour Mills,CEFM.CA,CEFM,General,True
 EGAS,Egypt Gas Co.,EGAS.CA,EGAS,General,True
@@ -119,8 +119,8 @@ ALUM,Arab Aluminum Co. SAE,ALUM.CA,ALUM,General,True
 FNAR,Al Fanar Contracting Construction Trade Import & Export Co.,FNAR.CA,FNAR,General,True
 TYCN,Tycoon Holding Company For Financial Investments,TYCN.CA,TYCN,General,True
 EFIC,Egyptian Financial & Industrial Co.,EFIC.CA,EFIC,General,True
-APPC,Advanced Pharmaceutical Packaging Co.,APPC.CA,APPC,General,True
-IRON,Egyptian Iron & Steel,IRON.CA,IRON,General,True
+APPC,Advanced Pharmaceutical Packaging Co.,APPC.CA,APPC,General,False
+IRON,Egyptian Iron & Steel,IRON.CA,IRON,General,False
 LUTS,Lotus For Agricultural Investments And Development,LUTS.CA,LUTS,General,True
 SPMD,Speed Medical SAE,SPMD.CA,SPMD,General,True
 FCMD,Future Care For Medical Industries,FCMD.CA,FCMD,General,True
@@ -141,10 +141,10 @@ FAITA,Faisal Islamic Bank of Egypt,FAITA.CA,FAITA,Banks,True
 RMTV,Rowad Misr Tourism Investment,RMTV.CA,RMTV,General,True
 SUGR,Delta Sugar,SUGR.CA,SUGR,General,True
 RREI,Arab Real Estate Investment Co.,RREI.CA,RREI,General,True
-TRTO,TransOceans Tours,TRTO.CA,TRTO,General,True
-RAKT,Rakta Paper Manufacturing,RAKT.CA,RAKT,General,True
+TRTO,TransOceans Tours,TRTO.CA,TRTO,General,False
+RAKT,Rakta Paper Manufacturing,RAKT.CA,RAKT,General,False
 CERA,Arab Ceramic Co. - Ceramica Remas,CERA.CA,CERA,General,True
-EFAC,Egyptian Ferro All Egp10,EFAC.CA,EFAC,General,True
+EFAC,Egyptian Ferro All Egp10,EFAC.CA,EFAC,General,False
 FIRE,First Investment & Real Estate Development,FIRE.CA,FIRE,General,True
 BONY,Bonyan for Development and Trade,BONY.CA,BONY,General,True
 WKOL,Wadi Kom Ombo Land Reclamation,WKOL.CA,WKOL,General,True
@@ -161,15 +161,15 @@ CANA,Suez Canal Bank SAE,CANA.CA,CANA,General,True
 CPCI,Kahira Pharmaceuticals & Chemical Industries Co.,CPCI.CA,CPCI,General,True
 GGRN,Gogreen for Agricultural Investment and Development Company,GGRN.CA,GGRN,General,True
 GIHD,Gharbia Islamic Housing Development,GIHD.CA,GIHD,General,True
-POCO,Port Said Container And Cargo Handling,POCO.CA,POCO,General,True
+POCO,Port Said Container And Cargo Handling,POCO.CA,POCO,General,False
 QNBE,Qatar National Bank,QNBE.CA,QNBE,General,True
-SEIGA,Saudi Egyptian Investment & Finance Co. SAE,SEIGA.CA,SEIGA,General,True
+SEIGA,Saudi Egyptian Investment & Finance Co. SAE,SEIGA.CA,SEIGA,General,False
 SPHT,El Shams Pyramids Co. for Hotels & Touristic Projects SAE,SPHT.CA,SPHT,General,True
 EALR,El Arabia for Land Reclamation,EALR.CA,EALR,General,True
 SMFR,Samad Misr-EGYFERT,SMFR.CA,SMFR,General,True
-MENA,Mena Touristic & Real Estate Investment,MENA.CA,MENA,General,True
-EGSA,Egyptian Satellite Co.,EGSA.CA,EGSA,General,True
-UPMS,Union Pharmacist Company For Medical Services And Investment,UPMS.CA,UPMS,General,True
+MENA,Mena Touristic & Real Estate Investment,MENA.CA,MENA,General,False
+EGSA,Egyptian Satellite Co.,EGSA.CA,EGSA,General,False
+UPMS,Union Pharmacist Company For Medical Services And Investment,UPMS.CA,UPMS,General,False
 WCDF,Middle & West Delta Flour Mills Co.,WCDF.CA,WCDF,General,True
 MOIN,Mohandes Insurance Co.,MOIN.CA,MOIN,General,True
 ACAP,A Capital Holding,ACAP.CA,ACAP,General,True
@@ -188,18 +188,18 @@ UNIT,United Housing Construction SA,UNIT.CA,UNIT,General,True
 OLFI,Obour Land for Food Industries,OLFI.CA,OLFI,General,True
 DOMT,Arabian Food Industries Co.,DOMT.CA,DOMT,Food & Beverage,True
 SAUD,Al Baraka Bank Egypt,SAUD.CA,SAUD,General,True
-IBCT,International Business Corp. for Trading & Agencies,IBCT.CA,IBCT,General,True
-FTNS,Fitness Prime,FTNS.CA,FTNS,General,True
-MKIT,Misr Kuwait Investment & Trading Co.,MKIT.CA,MKIT,General,True
+IBCT,International Business Corp. for Trading & Agencies,IBCT.CA,IBCT,General,False
+FTNS,Fitness Prime,FTNS.CA,FTNS,General,False
+MKIT,Misr Kuwait Investment & Trading Co.,MKIT.CA,MKIT,General,False
 MILS,North Cairo Mills Co.,MILS.CA,MILS,General,True
 ELEC,Electro Cable Egypt,ELEC.CA,ELEC,General,True
 ADRI,Arab Development & Real Estate Investment,ADRI.CA,ADRI,General,True
-NBKE,National Bank of Kuwait - Egypt,NBKE.CA,NBKE,General,True
+NBKE,National Bank of Kuwait - Egypt,NBKE.CA,NBKE,General,False
 MOIL,Maridive & Oil Services SAE,MOIL.CA,MOIL,General,True
 SCFM,South Cairo & Giza Mills & Bakeries,SCFM.CA,SCFM,General,True
-DEIN,Delta Insurance,DEIN.CA,DEIN,General,True
+DEIN,Delta Insurance,DEIN.CA,DEIN,General,False
 FAIT,Faisal Islamic Bank of Egypt,FAIT.CA,FAIT,Banks,True
-CPME,Catalyst Partners Middle East,CPME.CA,CPME,General,True
+CPME,Catalyst Partners Middle East,CPME.CA,CPME,General,False
 APSW,Arab Polvara Spinning & Weaving Co.,APSW.CA,APSW,General,True
 GDWA,Gadwa For Industrial Development,GDWA.CA,GDWA,General,True
 BINV,B Investments Holding SAE,BINV.CA,BINV,General,True
@@ -207,11 +207,11 @@ ODIN,ODIN Investments,ODIN.CA,ODIN,General,True
 GSSC,General Silos & Storage Co.,GSSC.CA,GSSC,General,True
 CICH,CI Capital Holding for Financial Investments,CICH.CA,CICH,General,True
 NHPS,National Housing for Professional Syndicates,NHPS.CA,NHPS,General,True
-UTOP,Utopia Real Estate Investment & Tourism SAE,UTOP.CA,UTOP,General,True
-SEIG,Saudi Egyptian Investment & Finance Co. SAE,SEIG.CA,SEIG,General,True
+UTOP,Utopia Real Estate Investment & Tourism SAE,UTOP.CA,UTOP,General,False
+SEIG,Saudi Egyptian Investment & Finance Co. SAE,SEIG.CA,SEIG,General,False
 GTEX,G-TEX for Commercial and Industrial Investments S.A.E,GTEX.CA,GTEX,General,True
 ELNA,El Nasr for Manufacturing Agricultural Crops,ELNA.CA,ELNA,General,True
-MEGM,Middle East Glass Manufacturing SAE,MEGM.CA,MEGM,General,True
+MEGM,Middle East Glass Manufacturing SAE,MEGM.CA,MEGM,General,False
 KORA,KORRA,KORA.CA,KORA,General,True
 SAIB,Societe Arabe Internationale de Banque,SAIB.CA,SAIB,General,True
 GMCI,GMC Group for Industrial Commercial & Financial Investments,GMCI.CA,GMCI,General,True
@@ -245,5 +245,5 @@ MBEG,MB for Engineering & Contracting,MBEG.CA,MBEG,General,True
 MIPH,Minapharm Pharmaceuticals,MIPH.CA,MIPH,General,True
 AIFI,Atlas for Investment & Food Industries SAE,AIFI.CA,AIFI,General,True
 DGTZ,Digitize for Investment And Technology,DGTZ.CA,DGTZ,General,True
-IRAX,El Ezz Aldekhela Steel-Alexandria,IRAX.CA,IRAX,General,True
+IRAX,El Ezz Aldekhela Steel-Alexandria,IRAX.CA,IRAX,General,False
 INFI,Ismailia National Food Industries,INFI.CA,INFI,General,True

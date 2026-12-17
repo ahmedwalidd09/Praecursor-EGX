@@ -126,12 +126,15 @@ def main(
     controller = None
     try:
         controller = WorkspaceController()
+        controller.apply_settings(settings)
         window = MainWindow(settings, controller, startup_notice=recovery_notice)
         _server = _start_instance_server(server_name, window)
         controller.load_cached_startup()
         window.show()
         if os.environ.get("PRAECURSOR_SKIP_INITIAL_FETCH") != "1":
             QTimer.singleShot(80, controller.refresh_all)
+            if controller.halan_client.has_tokens():
+                QTimer.singleShot(250, lambda: controller.refresh_live_market(force=False))
             if settings.check_updates_on_launch:
                 QTimer.singleShot(1500, controller.check_for_updates)
     except Exception as exc:

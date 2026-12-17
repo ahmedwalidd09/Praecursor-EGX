@@ -20,6 +20,7 @@ from praecursor.desktop.theme import COLORS, heading_font, mono_font
 from praecursor.desktop.widgets.fui_primitives import chamfer_polygon, draw_corner_brackets
 
 _TACTICAL_NAV_CODES: dict[str, tuple[str, str]] = {
+    "terminal": ("00", "TERMINAL"),
     "overview": ("01", "OVERVIEW"),
     "candidates": ("02", "CANDIDATES"),
     "history": ("03", "HISTORY"),
@@ -226,7 +227,7 @@ class NavigationRail(QFrame):
         header.addWidget(self.collapse_btn)
         root.addLayout(header)
 
-        for idx, route in enumerate(PRIMARY_ROUTES, start=1):
+        for idx, route in enumerate(PRIMARY_ROUTES, start=0):
             code, short = _TACTICAL_NAV_CODES.get(route.route_id, (f"{idx:02d}", route.label.upper()))
             btn = _RailButton(route.route_id, route.label, route.icon_name, route.shortcut, code, short, self)
             btn.clicked.connect(lambda checked=False, k=route.route_id: self.routeSelected.emit(k))

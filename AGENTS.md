@@ -29,6 +29,12 @@
 - Preserve unrelated dirty files (such as `data/scan_status.json`) unless explicitly asked to modify them.
 - Update `docs/desktop_progress.md` and `docs/desktop_app.md` when shipping desktop changes.
 
+## Small changes and compact output
+- Reuse existing project code, the standard library and installed dependencies before adding complexity. Keep tests, validation and error handling intact.
+- Start with CodeGraph and the relevant files. Use `python tools/dev.py status` and `python tools/dev.py test tests/test_<area>.py` for short output. With no file, `test` uses testmon when installed. Always run the full sign-off suites below before shipping.
+- Prefer `rtk git log` and `rtk git diff` for orientation when RTK is installed. Review the actual diff before publishing. Keep write commands unwrapped.
+- For a failing PR, inspect only the failed step and summarize the failing assertion, job URL and test. See docs/development.md for optional tools.
+
 ## Fast-Path Execution Protocol
 - **Turn-1 Orientation**: Read the Obsidian hub (`Phase 6 Roadmap.md`, `Release Ledger & Open Gates.md`) and `codegraph` skill (`SKILL.md` / `praecursor_egx_graph.md`) in parallel before searching the codebase.
 - **Parallel Batching**: Batch independent file reads, Obsidian lookups, and read-only shell commands into a single turn.

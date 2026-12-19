@@ -129,6 +129,13 @@ def test_owner_briefing_requires_matching_message_then_reuses_receipt(tmp_path, 
             accepted = {"ok": True, "result": {"message_id": 50, "chat": {"id": 100}}}
             sender.send_message.return_value = sender.send_photo.return_value = accepted
             (tmp_path / "2026-11-12_ORIGINAL_chart.png").touch()
+            if invalid["ok"]:
+                # Unknown acceptance must be reconciled before another send.
+                assert owner_briefing.deliver_owner_briefing(conn, "2026-11-12", tmp_path) == 1
+                sender.send_message.assert_called_once()
+                sender.send_photo.assert_not_called()
+                assert conn.execute("SELECT count(*) FROM telegram_owner_text_attempts").fetchone()[0] == 1
+                conn.execute("DELETE FROM telegram_owner_text_attempts WHERE session='2026-11-12'")
             assert owner_briefing.deliver_owner_briefing(conn, "2026-11-12", tmp_path) == 0
             message = sender.send_message.call_args.args[0]
             assert "For session: 2026-11-12" in message and "Price session: 2026-11-11" in message

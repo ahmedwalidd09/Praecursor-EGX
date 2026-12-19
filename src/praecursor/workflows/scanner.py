@@ -61,6 +61,7 @@ class SymbolScanResult:
     candidate_rank: int | None = None
     selection_reasons: tuple[str, ...] = ()
     shortlist: dict | None = None
+    verification_sources: int | None = None
 
     @property
     def source_status(self) -> str:
@@ -492,7 +493,7 @@ class ScannerWorkflow:
                             consensus_source_errors[source.name] = str(e)
 
                 if prices_only:
-                    candles = local_cache.load_canonical(symbol, selected_end_date, selected_end_date)
+                    candles = local_cache.load_canonical_candles(symbol, selected_end_date, selected_end_date)
                     if not candles:
                         raise ValueError(f"No usable candle for completed session {selected_end_date}"
                                          + (f"; {primary_error}" if primary_error else ""))
@@ -500,6 +501,7 @@ class ScannerWorkflow:
                         symbol=symbol, downloaded_bars=len(primary_result.price_bars),
                         cached_bars=len(candles), total_cached_rows=len(candles),
                         warnings=list(primary_result.warnings),
+                        verification_sources=candles[-1].agreeing_sources,
                         opportunity_score=OpportunityScore(symbol=symbol, company=symbol,
                             latest_close=candles[-1].close, total_score=0, max_score=100, indicator_values={}),
                     )
@@ -512,7 +514,7 @@ class ScannerWorkflow:
                     consensus_results,
                 )
 
-                # Fix missed data: if primary source is wrong but consensus agrees, override it in cache
+                # Keep conflicting primary OHLCV out of the ranking.
                 if consensus_result and consensus_result.accepted and any(
                     a.source_name == self.source_name and not a.agrees for a in consensus_result.agreements
                 ):
@@ -689,6 +691,7 @@ class ScannerWorkflow:
             from contextlib import closing
             from praecursor.analysis.data_quality import currency_evidence, quote_currency_snapshot, refresh_quote_currencies
             from praecursor.collectors.yahoo_finance_source import YahooFinanceSource
+            from praecursor.analysis.published_history import previous_shortlist
             from praecursor.scoring.candidates import select_daily_candidates
             from praecursor.storage.database import connect
 
@@ -718,7 +721,13 @@ class ScannerWorkflow:
                             logger.warning("Quote-currency refresh skipped due to error: %s", exc)
                 currencies = {item.symbol: quote_currency_snapshot(connection, item.symbol, selection_time)
                               for item in ranked_results}
-            ranked_results = select_daily_candidates(ranked_results, currencies=currencies)
+                prior = previous_shortlist(connection, selected_end_date.isoformat())
+            ranked_results = select_daily_candidates(ranked_results, currencies=currencies, prior=prior)
+            logger.info("Shortlist: %d scored, %d eligible, %d selected, prior session %s, repeats %s",
+                        len(ranked_results), sum(not r.shortlist["exclusion"] for r in ranked_results),
+                        sum(r.candidate_rank is not None for r in ranked_results),
+                        prior[0] if prior else "unavailable",
+                        sum(r.symbol in prior[1] for r in ranked_results if r.candidate_rank) if prior else "unknown")
             next_day_results = sorted(ranked_results, key=lambda r: (r.candidate_rank is None, r.candidate_rank or 999, -r.next_day_score, r.symbol))
 
             saved_report_path = self.report_writer.write(ranked_results, report_path)
@@ -880,7 +889,13 @@ class ScannerWorkflow:
                 except Exception as error:
                     return None, str(error)
 
-        return None, "No trade date had at least two source prices for consensus."
+        if not candidate_dates:
+            return None, "No primary candle available for consensus."
+        latest = ", ".join(
+            f"{result.source_name} through {max((bar.date.date() for bar in result.price_bars), default=None)}"
+            for result in consensus_results
+        )
+        return None, f"No independent confirmation for {candidate_dates[0]} ({latest})."
 
     def _build_source_prices(
         self,

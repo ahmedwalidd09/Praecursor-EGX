@@ -81,6 +81,8 @@ def deliver_owner_briefing(conn, session, charts_dir: Path, *, preview=False, re
         print("Cloud and local configured owner settings match.")
     conn.execute("""CREATE TABLE IF NOT EXISTS telegram_owner_receipts (
         session TEXT PRIMARY KEY, run_id INTEGER NOT NULL, message_id INTEGER NOT NULL, accepted_at TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS telegram_owner_text_attempts (
+        session TEXT PRIMARY KEY, run_id INTEGER NOT NULL, attempted_at TEXT NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS telegram_owner_charts (
         session TEXT NOT NULL, symbol TEXT NOT NULL, status TEXT NOT NULL,
         PRIMARY KEY(session,symbol))""")
@@ -95,18 +97,35 @@ def deliver_owner_briefing(conn, session, charts_dir: Path, *, preview=False, re
             print(f"Telegram owner briefing for {session} already accepted. Legacy receipt reused.")
             return 0
     else:
+        attempt = conn.execute("""INSERT OR IGNORE INTO telegram_owner_text_attempts
+            SELECT ?,?,? WHERE NOT EXISTS (
+                SELECT 1 FROM telegram_owner_receipts WHERE session=?
+            )""", (session, run_id, datetime.now(timezone.utc).isoformat(), session))
+        conn.commit()
+        if attempt.rowcount != 1:
+            print(f"Telegram briefing for {session} has an unresolved text send attempt. "
+                  "Reconcile manually before retrying.")
+            return 1
         try:
-            message_id = accepted_message(client.send_message(message, max_retries=1), settings.chat_id)
+            response = client.send_message(message, max_retries=1)
+            message_id = accepted_message(response, settings.chat_id)
         except Exception:
             print("Telegram briefing acceptance is uncertain.")
             return 1
         if not message_id:
-            print("Telegram did not confirm a message ID for the configured owner chat.")
+            if isinstance(response, dict) and response.get("ok") is False:
+                conn.execute("DELETE FROM telegram_owner_text_attempts WHERE session=?", (session,))
+                conn.commit()
+                print("Telegram rejected the owner briefing; a later retry is safe.")
+            else:
+                print("Telegram did not confirm the owner briefing in the configured chat; "
+                      "reconcile manually before retrying.")
             return 1
         conn.execute("INSERT INTO telegram_owner_receipts VALUES (?,?,?,?)",
                      (session, run_id, message_id, datetime.now(timezone.utc).isoformat()))
         conn.executemany("INSERT INTO telegram_owner_charts VALUES (?,?,'pending')",
                          ((session, row["symbol"]) for row in picks))
+        conn.execute("DELETE FROM telegram_owner_text_attempts WHERE session=?", (session,))
         conn.commit()
         print(f"Telegram accepted owner briefing for {session}: 1 recipient, message ID and chat verified.", flush=True)
 
@@ -117,8 +136,11 @@ def deliver_owner_briefing(conn, session, charts_dir: Path, *, preview=False, re
         if statuses.get(symbol) != "pending" or not chart.is_file():
             continue
         # A crash or timeout after beginning a request can leave its result unknown.
-        conn.execute("UPDATE telegram_owner_charts SET status='uncertain' WHERE session=? AND symbol=?", (session,symbol))
+        claimed = conn.execute("""UPDATE telegram_owner_charts SET status='uncertain'
+            WHERE session=? AND symbol=? AND status='pending'""", (session,symbol))
         conn.commit()
+        if claimed.rowcount != 1:
+            continue
         statuses[symbol] = "uncertain"
         try:
             response = client.send_photo(chart, caption=f"{escape(symbol)} · Price history through {row['feature_session']}",
@@ -126,13 +148,14 @@ def deliver_owner_briefing(conn, session, charts_dir: Path, *, preview=False, re
         except Exception:
             print(f"Telegram chart acceptance uncertain for {symbol}.")
             continue
-        if accepted_message(response, settings.chat_id):
+        if isinstance(response, dict) and accepted_message(response, settings.chat_id):
             statuses[symbol] = "accepted"
-        elif response.get("ok") is False:
+        elif isinstance(response, dict) and response.get("ok") is False:
             statuses[symbol] = "pending"
         conn.execute("UPDATE telegram_owner_charts SET status=? WHERE session=? AND symbol=?",
                      (statuses[symbol],session,symbol))
         conn.commit()
+    statuses = dict(conn.execute("SELECT symbol,status FROM telegram_owner_charts WHERE session=?", (session,)))
     accepted = sum(statuses.get(row["symbol"]) == "accepted" for row in picks)
     uncertain = sum(status == "uncertain" for status in statuses.values())
     print(f"Telegram accepted {accepted}/{len(picks)} original candidate charts for {session}. "

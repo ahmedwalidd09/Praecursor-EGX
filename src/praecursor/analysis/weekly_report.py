@@ -43,6 +43,24 @@ def _load_validation(validation, validation_dir):
     return loaded or None
 
 
+def shortlist_diagnostics(picks):
+    """Only compare frozen picks with recorded prior-session or matched price evidence."""
+    result = {"distinct": int(picks.symbol.nunique())}
+    if "repeat" in picks:
+        known = picks["repeat"].dropna()
+        result.update(repeats=int(known.eq(True).sum()), comparable=len(known))
+    if "source_status" in picks:
+        sources = picks["source_status"].dropna().astype(str)
+        result.update(single_source=int(sources.str.startswith("Single source").sum()))
+    if {"target_distance_pct", "observed_high_pct"} <= set(picks.columns):
+        paired = picks[picks.next_day_target_hit.isin([0, 1])].dropna(
+            subset=["target_distance_pct", "observed_high_pct"])
+        if not paired.empty:
+            result.update(paired=len(paired), median_target_pct=float(paired.target_distance_pct.median()),
+                          median_high_pct=float(paired.observed_high_pct.median()))
+    return result
+
+
 def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=None, manifest_path=None):
     now = now or datetime.now(timezone.utc)
     start = end-timedelta(days=4)
@@ -114,6 +132,7 @@ def build_weekly(conn, frame, end, now=None, *, validation=None, validation_dir=
     }
     return dict(week_start=start.isoformat(),week_end=end.isoformat(),created_at=now.isoformat(),
         protocol=PROTOCOL, predictions=len(rows), sessions=int(picks.session.nunique()),
+        shortlist_diagnostics=shortlist_diagnostics(picks),
         target_hits=sum(r["target"]=="hit" for r in rows),target_misses=sum(r["target"]=="miss" for r in rows),
         categories={key:categories[key] for key in ("profitable","loss","breakeven","not_filled","ambiguous","unresolved")},
         performance=frozen_evidence(week), cumulative_evidence=cumulative_evidence,
@@ -159,6 +178,16 @@ def format_weekly(report):
         report["definitions"],
         "Benchmark is the eligible published universe, not EGX30. Public holiday/corporate-action coverage is incomplete; uncertainty remains flagged.",
         f"Frozen evaluation protocol: {report.get('protocol_hash','preview')}. No actual trades."]
+    if stats := report.get("shortlist_diagnostics"):
+        summary = [f"{stats['distinct']} distinct symbols"]
+        if stats.get("comparable"):
+            summary.append(f"{stats['repeats']}/{stats['comparable']} repeated from the prior session")
+        if stats.get("single_source"):
+            summary.append(f"{stats['single_source']} single-source setups")
+        if stats.get("paired"):
+            summary.append(f"median target {pct(stats['median_target_pct'])} vs observed high "
+                           f"{pct(stats['median_high_pct'])} relative to reference ({stats['paired']} paired)")
+        lines.insert(2, ". ".join(summary) + ".")
     for experiment in report.get("experiments",[]):
         lines.append(f"Trial {experiment['name']}: {experiment['status']}; {experiment['resolved_sessions']}/60 resolved sessions.")
     if study := report.get("disclosure_study"):

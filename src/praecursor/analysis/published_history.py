@@ -1,15 +1,33 @@
 """Original pre-open runs and horizon-aligned evidence for dated predictions."""
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import cache
 import json
 import re
 import sqlite3
 
 from praecursor.analysis.outcomes import LABEL_VERSION
-from praecursor.core.sessions import CAIRO, session_horizon
+from praecursor.core.sessions import CAIRO, is_session, session_horizon
 
 
-def original_predictions(conn):
+def previous_shortlist(conn, session):
+    """Use only the original slate for this completed session, never a nearby date."""
+    day = date.fromisoformat(session)
+    if not is_session(day):
+        return None
+    previous = day - timedelta(days=1)
+    while not is_session(previous):
+        previous -= timedelta(days=1)
+    ranks = {}
+    for row in original_predictions(conn, feature_session=previous.isoformat()):
+        rank = row["candidate_rank"]
+        if row["target_session"] == session and rank in range(1, 6):
+            if rank in ranks:
+                return None
+            ranks[rank] = row["symbol"]
+    return (session, frozenset(ranks.values())) if ranks else None
+
+
+def original_predictions(conn, *, feature_session=None):
     """Yield rows from the first saved pre-open run for each target session."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "scanner_signals" not in tables:
@@ -23,10 +41,15 @@ def original_predictions(conn):
     columns = {r[1] for r in conn.execute("PRAGMA table_info(scanner_signals)")}
     order_time = ("COALESCE(json_extract(s.shortlist_json, '$.as_of'), s.generated_at)"
                   if "shortlist_json" in columns else "s.generated_at")
+    where, params = "", ()
+    if feature_session is not None:
+        if "feature_session" not in columns:
+            return
+        where, params = "WHERE s.feature_session=?", (feature_session,)
     rows = conn.cursor()
     rows.row_factory = sqlite3.Row
-    rows.execute(f"""SELECT s.*,{outcomes} FROM scanner_signals s {join}
-        ORDER BY julianday({order_time}),s.run_id,s.symbol""")
+    rows.execute(f"""SELECT s.*,{outcomes} FROM scanner_signals s {join} {where}
+        ORDER BY julianday({order_time}),s.run_id,s.symbol""", params)
     first_runs, seen = {}, set()
     horizon_dates = cache(session_horizon)
     for row in rows:

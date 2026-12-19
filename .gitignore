@@ -62,3 +62,8 @@ data/workspace-cache.json
 debug_out.txt
 test_out.txt
 test_results*.txt
+
+# Local test selection, generated cases and development reports
+.testmondata*
+.hypothesis/
+.dev-tools/

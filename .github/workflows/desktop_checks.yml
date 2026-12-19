@@ -50,7 +50,7 @@ jobs:
         run: |
           python -m venv .venv-desktop
           .\.venv-desktop\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv-desktop\Scripts\python.exe -m pip install -e ".[desktop]" pytest pyinstaller certifi
+          .\.venv-desktop\Scripts\python.exe -m pip install -e ".[desktop]" pytest "pytest-qt>=4.4,<5" pyinstaller certifi
       - name: Run native desktop tests
         run: .\.venv-desktop\Scripts\python.exe -m pytest tests/desktop -v
       - name: Build portable Windows package

@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 from typing import Any
+import unicodedata
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QSortFilterProxyModel, Qt
 
 from praecursor.desktop.services.news import classify_summary_origin, contains_arabic
 
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 20
+
+
+def _search_key(text: str) -> str:
+    """Fold common Arabic search variants without changing displayed evidence."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return "".join(
+        char for char in text.translate(_ARABIC_VARIANTS)
+        if not ("\u0600" <= char <= "\u06ff" and unicodedata.combining(char))
+    )
+
+
+_ARABIC_VARIANTS = str.maketrans("أإآٱ", "اااا", "ـ")
 
 
 class NewsListModel(QAbstractListModel):
@@ -60,7 +73,7 @@ class NewsFilterProxyModel(QSortFilterProxyModel):
         self._bucket = "all"
 
     def set_search(self, text: str) -> None:
-        self._query = (text or "").strip().lower()
+        self._query = _search_key((text or "").strip())
         self.invalidateFilter()
 
     def set_bucket(self, bucket: str) -> None:
@@ -93,7 +106,7 @@ class NewsFilterProxyModel(QSortFilterProxyModel):
                     str(item.get("summary_ar") or ""),
                     " ".join(str(s) for s in (item.get("symbols") or [])),
                 ]
-            ).lower()
-            if self._query not in hay:
+            )
+            if self._query not in _search_key(hay):
                 return False
         return True

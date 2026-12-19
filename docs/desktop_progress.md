@@ -1,5 +1,11 @@
 # Praecursor Native Desktop Implementation Ledger
 
+### Pending changes
+
+News filtering now tolerates Arabic vowel marks, tatweel and alef variants without changing source text. Native tests cover source filters, symbols and keyboard search. No new desktop runtime dependency.
+
+### Existing release
+
 Status: **Prepared `v0.8.0` on `main` (Phase 8 Live Terminal local bundle built & verified; ready for commit & CI release)**
 Target Version: `0.8.0`
 Shipped Commits: `ca59667` (`v0.5.0`), `2b77733` (hygiene), `eef39f5` (snapshot sync), `12e1d5e` (cron pinger), `a81e2b6` (cleanup), `5223e99` (compact overflow & release zip CI), `4ff67a1` (Step 5 data quality), `74ad2e0` / `7d11851` / `ef0c95f` (`v0.6.0`), `d70ff22` (Phase 7C update check), `c178e8d` / `de2f28e` / `bd6d292` / `6e3f904` (`v0.7.0` FUI Redesign Parts 1–4)

@@ -16,6 +16,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check workflow syntax, expressions and schedules
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -shellcheck= -pyflakes= .github/workflows/*.yml
+
+  research-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EVIDENTLY_DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Check optional reports outside the scanner environment
+        run: |
+          pip install -e '.[research]' pytest
+          python -m pytest tests/test_research_tools.py -q
+
   tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -29,6 +53,12 @@ jobs:
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
-          pip install -e '.[dashboard]' pytest httpx
+          pip install -e '.[dashboard,dev]' httpx
+      - name: Verify local development commands
+        run: |
+          python tools/dev.py status
+          python -m pytest --testmon tests/test_dev_commands.py -q
+          python tools/dev.py profile tests/test_dev_commands.py
+          test -s reports/profile.svg
       - name: Run Offline Regression Tests
         run: python -m pytest -q

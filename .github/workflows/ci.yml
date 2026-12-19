@@ -54,5 +54,11 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
           pip install -e '.[dashboard,dev]' httpx
+      - name: Verify local development commands
+        run: |
+          python tools/dev.py status
+          python -m pytest --testmon tests/test_dev_commands.py -q
+          python tools/dev.py profile tests/test_dev_commands.py
+          test -s reports/profile.svg
       - name: Run Offline Regression Tests
         run: python -m pytest -q

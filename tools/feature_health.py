@@ -26,7 +26,8 @@ def windows(frame, sessions):
         raise ValueError("Duplicate symbol and session")
     unique = dates.drop_duplicates().sort_values()
     if len(unique) < 2 * sessions:
-        raise ValueError(f"Need {2 * sessions} distinct sessions, found {len(unique)}")
+        raise ValueError(f"Need {2 * sessions} distinct sessions, found {len(unique)}. "
+                         "Use --sessions with a smaller positive window for a shorter comparison.")
     features = frame[FEATURES].astype(float)
     if np.isinf(features.to_numpy()).any():
         raise ValueError("Infinite feature value")
@@ -36,7 +37,7 @@ def windows(frame, sessions):
 
 def drift_report(reference, current, output):
     import os
-    os.environ.setdefault('EVIDENTLY_DO_NOT_TRACK', '1')
+    os.environ.setdefault("EVIDENTLY_DO_NOT_TRACK", "1")
     import pandera.pandas as pa
     from evidently import Report
     from evidently.presets import DataDriftPreset
@@ -69,7 +70,12 @@ def main():
     try:
         frame = pd.read_csv(args.csv, dtype={"feature_version": str, "symbol": str})
         reference, current = windows(frame, args.sessions)
-        print(f"{args.sessions} sessions each. Prior rows {len(reference)}, recent rows {len(current)}")
+
+        def describe(window):
+            days = frame.loc[window.index, "session"]
+            return f"{days.min()} to {days.max()} ({len(window)} rows)"
+
+        print(f"Prior {describe(reference)}. Recent {describe(current)}.")
         print("Missing values (%)")
         print((100 * pd.DataFrame({"prior": reference.isna().mean(),
                                     "recent": current.isna().mean()})).round(1).to_string())

@@ -33,7 +33,8 @@ praecursor-desktop = "praecursor.cli.desktop:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-testmon>=2.1,<3", "hypothesis>=6,<7", "py-spy>=0.4,<1"]
-research = ["pandera[pandas]>=0.25,<1", "evidently>=0.7,<0.8", "rapidfuzz>=3,<4"]
+# Evidently 0.7 imports a pandas helper removed in 3.x. Scope the constraint to research.
+research = ["pandas>=2.2.3,<3", "pandera[pandas]>=0.25,<1", "evidently>=0.7,<0.8", "rapidfuzz>=3,<4"]
 dashboard = ["fastapi>=0.100", "uvicorn[standard]>=0.20"]
 desktop = ["PySide6-Essentials>=6.7", "pandas>=2.0", "numpy>=1.24", "tzdata>=2024.1", "beautifulsoup4>=4.12"]
 

@@ -47,7 +47,8 @@ def test_user_facing_components_use_honest_daily_ohlcv_names_and_keep_serialized
     assert len(indicator_inventory()) == len(score.components)
 
 
-def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
+def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0, latest_policy=None,
+                   latest_policy_feature_version=FEATURE_VERSION):
     from praecursor.core.sessions import is_session
     SignalHistoryStore(path)
     PriceCache(path)
@@ -73,7 +74,7 @@ def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
         "EMA20": 10.0, "EMA50": 9.5, "EMA200": 9.0,
         "OrderFlowImbalance": 2.0, "RecentBlockTrade": 1.0, "LiquidityVacuumScore": 0.9,
     }
-    total = sessions_count + include_legacy_sessions
+    total = sessions_count + include_legacy_sessions + int(latest_policy is not None)
     with sqlite3.connect(path) as conn:
         conn.executescript(VERIFIED_SCHEMA)
         for idx in range(total):
@@ -81,7 +82,17 @@ def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
             target = sessions[idx + 1]
             run_id = idx + 1
             gen_at = f"{feat.isoformat()}T18:30:00+00:00"
-            policy_name = "legacy-raw-units" if idx < include_legacy_sessions else "verified-egp-v1"
+            if idx < include_legacy_sessions:
+                policy_name = "legacy-raw-units"
+            elif latest_policy is not None and idx == total - 1:
+                policy_name = latest_policy
+            else:
+                policy_name = "verified-egp-v1"
+            feature_version = (
+                latest_policy_feature_version
+                if latest_policy is not None and idx == total - 1
+                else FEATURE_VERSION
+            )
             conn.execute(
                 "INSERT INTO scanner_runs (id,generated_at,source_name,symbols,success_count,error_count) "
                 "VALUES (?,?,'tradingview','[]',8,0)",
@@ -102,7 +113,7 @@ def _seed_study_db(path, sessions_count, *, include_legacy_sessions=0):
                        VALUES (?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?,?)""",
                     (run_id, gen_at, s_idx + 1, s_idx + 1 if s_idx < 5 else None, sym, sym,
                      70.0 + s_idx, 70.0 + s_idx, "Watch", 10.0, 100.0, 100.0,
-                     feat.isoformat(), FEATURE_VERSION, 10.8, 9.6, json.dumps(vals), shortlist),
+                     feat.isoformat(), feature_version, 10.8, 9.6, json.dumps(vals), shortlist),
                 )
                 hit = 1 if s_idx % 2 == 0 else 0
                 net = 1.5 if hit else -1.0
@@ -150,6 +161,43 @@ def test_indicator_study_separates_policies_matches_weighting_and_labels_provena
         assert policy["excess_vs_universe_pct"] == pytest.approx(
             policy["mean_net_return_pct"] - policy["universe_mean_net_return_pct"]
         )
+
+
+def test_latest_policy_with_no_eligible_features_does_not_reuse_older_cohort(tmp_path):
+    db_path = tmp_path / "latest-policy-ineligible.db"
+    _seed_study_db(
+        db_path,
+        12,
+        latest_policy="verified-egp-v2",
+        latest_policy_feature_version="stale-v0",
+    )
+
+    result = run_indicator_study(db_path, min_sessions=40)
+
+    assert result["active_selection_policy"] == "verified-egp-v2"
+    assert result["status"] == "insufficient_history"
+    assert result["eligible_sessions"] == 0
+    assert result["mature_sessions"] == 0
+    assert result["eligible_rows"] == 0
+    assert result["by_selection_policy"]["verified-egp-v1"]["mature_sessions"] == 12
+    assert result["by_selection_policy"]["verified-egp-v2"]["eligible_sessions"] == 0
+    assert result["by_selection_policy"]["verified-egp-v2"]["mature_sessions"] == 0
+    assert result["adopted_change"] is False
+
+
+def test_empty_database_uses_current_shortlist_policy(tmp_path):
+    from praecursor.scoring.candidates import SHORTLIST_POLICY
+
+    db_path = tmp_path / "empty.db"
+    sqlite3.connect(db_path).close()
+
+    result = run_indicator_study(db_path)
+
+    assert result["active_selection_policy"] == SHORTLIST_POLICY
+    assert result["status"] == "insufficient_history"
+    assert result["eligible_sessions"] == 0
+    assert result["mature_sessions"] == 0
+    assert result["eligible_rows"] == 0
 
 
 def test_scheduled_export_and_weekly_paths_persist_and_surface_indicator_study(tmp_path, monkeypatch):

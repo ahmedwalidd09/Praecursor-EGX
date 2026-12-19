@@ -14,6 +14,7 @@ from praecursor.analysis.published_history import original_predictions
 from praecursor.ml.published import eligible_features
 from praecursor.ml.rolling import block_mean_interval
 from praecursor.scoring.opportunity_score import OpportunityScorer
+from praecursor.scoring.candidates import SHORTLIST_POLICY
 
 VERSION = "indicator-study-v1"
 MIN_MATURE_SESSIONS = 40
@@ -222,13 +223,18 @@ def run_indicator_study_conn(conn, *, min_sessions=MIN_MATURE_SESSIONS):
     """Evaluate predeclared indicator policies per selection-policy cohort on an open connection."""
     scorer = OpportunityScorer()
     cohorts = {}
-    newest = None
+    newest_session = None
+    active_sel = SHORTLIST_POLICY
     signal_cols = {r[1] for r in conn.execute("PRAGMA table_info(scanner_signals)")}
     rows_iter = original_predictions(conn) if {"generated_at", "feature_session"} <= signal_cols else ()
     for r in rows_iter:
+        policy_name = (r["shortlist"] or {}).get("policy", "legacy-raw-units")
+        sess = r.get("feature_session") or r.get("signal_date")
+        if sess and (newest_session is None or sess >= newest_session):
+            newest_session = sess
+            active_sel = policy_name
         if eligible_features(r) is None:
             continue
-        policy_name = (r["shortlist"] or {}).get("policy", "legacy-raw-units")
         values = json.loads(r["indicator_values_json"])
         comps = scorer._build_components(r["symbol"], r["latest_close"], values)
         hit = r["next_day_hit"] if r["label_version"] == LABEL_VERSION else None
@@ -237,9 +243,6 @@ def run_indicator_study_conn(conn, *, min_sessions=MIN_MATURE_SESSIONS):
             if (r["label_version"] == LABEL_VERSION and r["next_day_net_return"] is not None and isfinite(r["next_day_net_return"]))
             else None
         )
-        sess = r["feature_session"]
-        if newest is None or sess >= newest[0]:
-            newest = (sess, policy_name)
         cohorts.setdefault(policy_name, {}).setdefault(sess, []).append(dict(
             symbol=r["symbol"],
             session=sess,
@@ -252,26 +255,8 @@ def run_indicator_study_conn(conn, *, min_sessions=MIN_MATURE_SESSIONS):
 
     inventory_count = len(indicator_inventory())
     basis = "Equal-weighted complete eligible sessions (5 picks and complete universe); 25 bps next-open scenario"
-    if not cohorts:
-        return dict(
-            version=VERSION,
-            active_policy="actual-active-shortlist",
-            active_selection_policy="verified-egp-v1",
-            adopted_change=False,
-            inventory_count=inventory_count,
-            basis=basis,
-            status="insufficient_history",
-            eligible_sessions=0,
-            mature_sessions=0,
-            eligible_rows=0,
-            minimum_mature_sessions=min_sessions,
-            reason=f"Only 0 mature eligible sessions; need at least {min_sessions} before held-out indicator comparison",
-            policies={name: {"description": desc, "provenance": prov, "adopted": False} for name, (desc, prov, _) in POLICIES.items()},
-            by_selection_policy={},
-        )
-
+    cohorts.setdefault(active_sel, {})
     by_selection_policy = {name: _evaluate_cohort(rows, min_sessions) for name, rows in sorted(cohorts.items())}
-    active_sel = newest[1]
     active_cohort = by_selection_policy[active_sel]
     return dict(
         version=VERSION,

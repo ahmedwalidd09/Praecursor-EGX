@@ -17,15 +17,20 @@ def measurement_samples(conn):
     """Keep all saved picks and their original eligible benchmark universe."""
     rows = []
     columns = ["symbol", "session", "candidate_rank", "published_at", "benchmark_eligible", "selection_policy",
-               "next_day_target_hit", "next_day_net_return_pct", "next_day_status"]
+               "next_day_target_hit", "next_day_net_return_pct", "next_day_status",
+               "repeat", "target_distance_pct", "observed_high_pct", "source_status"]
     for r in original_predictions(conn):
         shortlist = r["shortlist"]
         eligible = eligible_features(r) is not None if shortlist is None else shortlist["exclusion"] is None
         if shortlist or eligible or r["candidate_rank"] in range(1, 6):
+            close, target = r.get("latest_close"), r.get("next_day_target")
+            distance = (target / close - 1) * 100 if target and close and close > 0 else None
             rows.append((r["symbol"], r["target_session"], r["candidate_rank"],
                          (shortlist or {}).get("as_of") or r["generated_at"], eligible,
                          (shortlist or {}).get("policy", "legacy-raw-units"),
-                         r["next_day_hit"], r["next_day_net_return"], r["next_day_status"] or "pending"))
+                         r["next_day_hit"], r["next_day_net_return"], r["next_day_status"] or "pending",
+                         (shortlist or {}).get("repeat"), distance, r.get("next_day_max_return"),
+                         r.get("source_status")))
     return pd.DataFrame(rows, columns=columns)
 
 

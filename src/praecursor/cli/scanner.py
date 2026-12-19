@@ -53,6 +53,10 @@ def main() -> int:
 
     if args.prices_only:
         print(f"Prices refreshed for {result.success_count}/{len(result.symbols)} symbols through {result.end_date}")
+        counts = [row.verification_sources for row in result.symbol_results]
+        print(f"Verification price coverage: {counts.count(1)} single-source, "
+              f"{sum(n is not None and n >= 2 for n in counts)} corroborated, "
+              f"{counts.count(None)} unknown, {result.error_count} unavailable.")
         print_errors(result)
         # A broad feed outage must fail the learning job, not silently claim verification.
         return 0 if result.success_count >= max(1, len(result.symbols) // 2) else 1

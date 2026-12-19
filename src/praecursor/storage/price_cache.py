@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import hashlib
@@ -216,6 +216,11 @@ class PriceCache:
         return [self._row_to_price_bar(row) for row in rows]
 
     def load_canonical(self, symbol: str, start_date: date, end_date: date) -> list[PriceBar]:
+        return [PriceBar(datetime.fromisoformat(c.session), c.open, c.high, c.low, c.close, int(c.volume))
+                for c in self.load_canonical_candles(symbol, start_date, end_date)]
+
+    def load_canonical_candles(self, symbol: str, start_date: date, end_date: date):
+        """Keep agreement counts for the price-only verification summary."""
         from collections import defaultdict
         from praecursor.data.canonical import select_candle
         with closing(self._connect()) as connection:
@@ -227,13 +232,7 @@ class PriceCache:
         grouped = defaultdict(list)
         for row in rows:
             grouped[row["trade_date"]].append(row)
-        bars = []
-        for group in grouped.values():
-            candle = select_candle(group)
-            if candle:
-                bars.append(PriceBar(datetime.fromisoformat(candle.session), candle.open,
-                                     candle.high, candle.low, candle.close, int(candle.volume)))
-        return bars
+        return [candle for group in grouped.values() if (candle := select_candle(group)) is not None]
 
     def load_intraday(
         self,
@@ -315,3 +314,43 @@ class PriceCache:
             return None
 
         return datetime.fromisoformat(row[0])
+
+    def get_source_quote_currency(
+        self,
+        symbol: str,
+        source_name: str,
+        as_of: datetime | None = None,
+    ) -> str | None:
+        """Return that source's newest non-future currency observation if fresh."""
+        now = as_of or datetime.now(timezone.utc)
+        now = now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc)
+        cutoff = now - timedelta(days=7)
+
+        with closing(self._connect()) as connection:
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='instrument_observations'"
+            ).fetchone()
+            if not table:
+                return None
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(instrument_observations)")}
+            if not {"ticker", "source", "observed_at", "currency"}.issubset(columns):
+                return None
+            rows = connection.execute(
+                """SELECT observed_at, currency FROM instrument_observations
+                   WHERE ticker=? AND source=?
+                   ORDER BY julianday(observed_at) DESC, observed_at DESC""",
+                (symbol.strip().upper(), source_name),
+            ).fetchall()
+
+        for observed_at, currency in rows:
+            try:
+                stamp = datetime.fromisoformat(str(observed_at).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                continue
+            stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+            if stamp > now:
+                continue
+            if stamp < cutoff:
+                return None
+            return str(currency).strip().upper() if currency and str(currency).strip() else None
+        return None

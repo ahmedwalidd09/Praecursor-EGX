@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 from praecursor.core.sessions import completed_session, CAIRO
 
 from praecursor.collectors.collection_result import CollectionResult
@@ -59,6 +59,9 @@ class DataManager:
                         return CollectionResult(
                             symbol=symbol, source_name=source.name, price_bars=bars,
                             collected_at=last_collected,
+                            quote_currency=self.price_cache.get_source_quote_currency(
+                                symbol, source.name, as_of=datetime.now(timezone.utc)
+                            ),
                             warnings=["Loaded finalized prices for the requested completed session from cache"],
                         )
 

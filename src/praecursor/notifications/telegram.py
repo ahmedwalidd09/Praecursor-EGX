@@ -368,7 +368,18 @@ from praecursor.scoring.price_plan import price_text
 class TelegramReportFormatter:
     """Format scanner results for rich HTML Telegram messages."""
 
-    def format_snapshot(self, saved, top_n=5):
+    def format_snapshot(self, saved, top_n=5, *, compact=False):
+        def escaped(value, limit):
+            parts = []
+            used = 0
+            for char in str(value):
+                token = html_lib.escape(char)
+                if used + len(token) > limit:
+                    return "".join(parts) + "…"
+                parts.append(token)
+                used += len(token)
+            return "".join(parts)
+
         lines = ["<b>PRAECURSOR-EGX · Daily research shortlist</b>",
                  "For session: " + html_lib.escape(str(saved.get("target_session") or "Not recorded")),
                  "Price session: " + html_lib.escape(str(saved.get("price_session") or "Not recorded")),
@@ -378,29 +389,40 @@ class TelegramReportFormatter:
         paper = saved.get("paper") or {}
         decisions = {o["symbol"]: o for o in paper.get("orders", [])} if paper.get("session") == saved.get("target_session") else {}
         for row in signals:
-            lines.append(f"\n<b>#{row['candidate_rank']} {html_lib.escape(row['symbol'])}</b> · Score {row['next_day_score']:.1f}/100")
+            lines.append(f"\n<b>#{row['candidate_rank']} {escaped(row['symbol'], 48)}</b> · Score {row['next_day_score']:.1f}/100")
             currency = (row.get("shortlist") or {}).get("currency")
-            lines.append("Close / target / stop" + (f" ({html_lib.escape(currency)})" if currency else "") + ": " + " / ".join(
+            lines.append("Close / target / stop" + (f" ({escaped(currency, 24)})" if currency else "") + ": " + " / ".join(
                 price_text(row.get(k)) for k in ("latest_close", "next_day_target", "next_day_stop_loss")))
             plan = (row.get("plans") or {}).get("next_day")
             if plan and plan["status"] == "heuristic-active":
                 lines.append(f"Reference R/R {plan['gross_reward_risk']:.2f}× gross · "
                              f"{plan['net_reward_risk']:.2f}× at {plan['scenario_cost_bps']:g} bps · "
-                             + html_lib.escape(plan["policy"]))
-            for reason in row.get("selection_reasons", []):
-                lines.append("• " + html_lib.escape(reason))
-            lines.append(html_lib.escape(row.get("source_status") or "Source confirmation unavailable"))
+                             + escaped(plan["policy"], 48))
+            reasons = [str(reason) for reason in row.get("selection_reasons", [])]
+            repeat_context = next((reason for reason in reasons
+                                   if reason.startswith(("Repeat from ", "New versus "))), None)
+            detail_reasons = [reason for reason in reasons
+                              if not reason.startswith(("Repeat from ", "New versus "))]
+            for reason in detail_reasons[:1 if compact else 3]:
+                lines.append("\u2022 " + escaped(reason, 80))
+            if repeat_context:
+                lines.append(escaped(repeat_context, 40))
+            lines.append(escaped(row.get("source_status") or "Source confirmation unavailable", 100))
             decision = decisions.get(row["symbol"])
             if decision:
                 detail = (f"Paper eligible: {decision['quantity']} hypothetical shares" if decision["decision"] == "paper_eligible"
-                          else "Watch only: " + "; ".join(decision.get("reasons", []))[:160])
-                lines.append(html_lib.escape(detail))
+                          else "Watch only: " + "; ".join(decision.get("reasons", [])))
+                lines.append(escaped(detail, 64 if compact else 120))
             if row.get("next_day_probability") is not None:
                 lines.append(f"Validated target-touch probability: {row['next_day_probability']:.1%}")
         if len(signals) < top_n:
             currency_gate = "quote currency, " if saved.get("shortlist_policy") else ""
-            lines.append(f"\nOnly {len(signals)}/{top_n} candidates passed {currency_gate}price, history, liquidity and plan checks.")
-        return "\n".join(lines)
+            lines.append(f"\nOnly {len(signals)}/{top_n} candidates passed {currency_gate}price, history, liquidity, plan and positive score checks.")
+        message = "\n".join(lines)
+        # Reserve room for the dated owner briefing footer and quality notes.
+        if len(message) > 3500 and not compact:
+            return self.format_snapshot(saved, top_n, compact=True)
+        return message
 
     def format_from_dashboard_html(self, dashboard_path: Path | str | None = None, top_n: int = 5) -> str | None:
         """Parse the generated dashboard HTML to guarantee 100% exact parity with the web dashboard."""

@@ -52,9 +52,22 @@ def test_price_refresh_accepts_short_histories_and_checks_secondary(tmp_path, pr
                                consensus_data_sources=[secondary], price_cache=cache)
     result = workflow.run(symbols=["COMI"], end_date=session, prices_only=True)
     assert result.success_count == 1 and result.history_run_id is None
+    assert result.symbol_results[0].verification_sources == primary_count + 1
     assert cache.count("COMI", primary.name) == primary_count
     assert cache.count("COMI", secondary.name) == 1
     secondary.fetch_history.assert_called_once()
+
+
+def test_consensus_reports_the_wrong_session_instead_of_using_an_older_close():
+    primary = FakeMarketDataSource()
+    early = primary._create_price_bar(date(2026, 7, 26), 0)
+    current = primary._create_price_bar(date(2026, 7, 27), 1)
+    result, message = ScannerWorkflow._calculate_consensus(
+        object.__new__(ScannerWorkflow), "COMI",
+        CollectionResult("COMI", "primary", [early, current]),
+        [CollectionResult("COMI", "secondary", [early])])
+    assert result is None
+    assert "2026-07-27" in message and "secondary through 2026-07-26" in message
 
 
 def test_database_backup_requires_real_history_and_preserves_it(tmp_path):

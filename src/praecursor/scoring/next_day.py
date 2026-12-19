@@ -205,15 +205,15 @@ def calculate_next_day_prediction(
             gap_blackout_penalty = 20.0
 
     vpoc_raw = values.get("VPOC_Distance", None)
-    vpoc_overhead_penalty = 0.0
     if isinstance(vpoc_raw, dict):
-        if vpoc_raw.get("VPOC_Above", 0.0) == 1.0:
-            reasons.append("[VPOC REJECTION] VPOC overhead resistance: heavy supply zone above current price")
-            vpoc_overhead_penalty += 30.0
-        
-        if vpoc_raw.get("Overhead_HVN", 0.0) == 1.0:
-            reasons.append("[HVN REJECTION] Breaking into High Volume Node (HVN): massive historical resistance overhead")
-            vpoc_overhead_penalty += 20.0
+        vpoc_above = vpoc_raw.get("VPOC_Above", 0.0) == 1.0
+        overhead_hvn = vpoc_raw.get("Overhead_HVN", 0.0) == 1.0
+        if vpoc_above and overhead_hvn:
+            reasons.append("[VOLUME PROFILE] Overhead VPOC/HVN resistance observed; no next-day score adjustment")
+        elif vpoc_above:
+            reasons.append("[VOLUME PROFILE] Overhead VPOC resistance observed; no next-day score adjustment")
+        elif overhead_hvn:
+            reasons.append("[VOLUME PROFILE] Overhead HVN resistance observed; no next-day score adjustment")
 
     news_sentiment = values.get("news_sentiment", float("nan"))
     volume_spike_val = values.get("VolumeSpikeFromWeakness", float("nan"))
@@ -242,11 +242,6 @@ def calculate_next_day_prediction(
     elif "Bull" in regime:
         score *= 1.07
         reasons.append(f"Regime {regime}: Soft bull market bonus applied")
-
-    vpoc_dist = values.get("VPOC_Distance_Pct", float("nan"))
-    if not _missing(vpoc_dist) and 0.5 < vpoc_dist < 4.0:
-        vpoc_overhead_penalty += 8.0
-        reasons.append(f"Major overhead volume resistance near {vpoc_dist:+.1f}%")
 
     if stock_obj is not None and hasattr(stock_obj, "history") and len(stock_obj.history) >= 2:
         prev_bar = stock_obj.history[-2]
@@ -305,7 +300,6 @@ def calculate_next_day_prediction(
             
     score = max(0.0, min(score, 100.0))
     score *= whipsaw_multiplier
-    score = max(0.0, score - vpoc_overhead_penalty)
     score = max(0.0, score - gap_blackout_penalty)
     
     latest_close = opportunity_score.latest_close

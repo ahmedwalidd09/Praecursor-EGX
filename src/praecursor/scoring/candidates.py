@@ -3,7 +3,11 @@ from collections import Counter
 from dataclasses import replace
 from math import isfinite
 
-SHORTLIST_POLICY = "verified-egp-v1"
+from praecursor.scoring.shortlist_sectors import shortlist_sector
+
+SHORTLIST_POLICY = "verified-egp-v2"
+REPEAT_PREFERENCE_LIMIT = 2
+MAX_SETUP_GAP = 5.0
 MIN_PRICE_EGP = .20
 MIN_TURNOVER_EGP = 250_000
 
@@ -11,7 +15,9 @@ MIN_TURNOVER_EGP = 250_000
 def technical_exclusion(quality, close, turnover, score, target, stop, source_status, limit_up):
     if any(v is None or not isfinite(float(v)) for v in (close, turnover, score, target, stop)):
         return "Missing price, turnover or plan levels"
-    if quality < 80:
+    if score <= 0:
+        return "No positive next-day setup score"
+    if quality is None or not isfinite(quality) or quality < 80:
         return "Insufficient price history or quality"
     if close < MIN_PRICE_EGP:
         return "Reference close below EGP 0.20"
@@ -26,7 +32,32 @@ def technical_exclusion(quality, close, turnover, score, target, stop, source_st
     return None
 
 
-def select_daily_candidates(results, *, currencies, count=5):
+def _prefer_comparable_newcomers(eligible, chosen, previous):
+    """Exchange the weakest excess repeats only when a close substitute exists."""
+    repeats = [r for r in chosen if r.symbol in previous]
+    if len(repeats) <= REPEAT_PREFERENCE_LIMIT:
+        return
+    sectors = Counter(shortlist_sector(r) for r in chosen)
+    taken = {r.symbol for r in chosen}
+    for old in reversed(repeats[REPEAT_PREFERENCE_LIMIT:]):
+        old_sector = shortlist_sector(old)
+        for new in eligible:
+            if new.next_day_score < old.next_day_score - MAX_SETUP_GAP:
+                break
+            if new.symbol in previous or new.symbol in taken:
+                continue
+            sector = shortlist_sector(new)
+            if sector and sector not in ("General", old_sector) and sectors[sector] >= 2:
+                continue
+            chosen[chosen.index(old)] = new
+            sectors[old_sector] -= 1
+            sectors[sector] += 1
+            taken.add(new.symbol)
+            break
+    chosen.sort(key=lambda r: (-r.next_day_score, r.symbol))
+
+
+def select_daily_candidates(results, *, currencies, count=5, prior=None):
     eligible, reviewed = [], []
     for item in results:
         currency = currencies[item.symbol]
@@ -47,7 +78,11 @@ def select_daily_candidates(results, *, currencies, count=5):
             exclusion = technical_exclusion(item.data_quality_score, score.latest_close,
                 values.get("AvgTurnover20"), prediction.score, prediction.target_price,
                 prediction.stop_loss_price, item.source_status, values.get("ClosedAtLimitUp"))
-        item = replace(item, shortlist=dict(currency, policy=SHORTLIST_POLICY, exclusion=exclusion))
+        evidence = dict(currency, policy=SHORTLIST_POLICY, exclusion=exclusion, sector=shortlist_sector(item))
+        if prior is not None:
+            evidence.update(prior_session=prior[0], repeat=item.symbol in prior[1])
+        item = replace(item, shortlist=evidence, candidate_rank=None,
+                       selection_reasons=(), override_next_day_label=None)
         reviewed.append(item)
         if exclusion is None:
             eligible.append(item)
@@ -56,17 +91,21 @@ def select_daily_candidates(results, *, currencies, count=5):
     chosen, sectors = [], Counter()
     # Prefer a spread of sectors; fill remaining slots if the eligible universe is narrow.
     for item in eligible:
-        sector = getattr(item.opportunity_score.stock, "sector", "")
+        sector = shortlist_sector(item)
         if sector and sector != "General" and sectors[sector] >= 2:
             continue
         chosen.append(item)
         sectors[sector] += 1
         if len(chosen) == count:
             break
-    chosen_symbols = {item.symbol for item in chosen}
-    chosen.extend(item for item in eligible if item.symbol not in chosen_symbols)
+    if len(chosen) < count:
+        chosen_symbols = {item.symbol for item in chosen}
+        chosen.extend(item for item in eligible if item.symbol not in chosen_symbols)
+    chosen = chosen[:count]
+    if prior is not None:
+        _prefer_comparable_newcomers(eligible, chosen, prior[1])
     replacements = {}
-    for rank, item in enumerate(chosen[:count], 1):
+    for rank, item in enumerate(chosen, 1):
         p = item.next_day_prediction
         score = item.opportunity_score
         v = score.indicator_values
@@ -81,6 +120,9 @@ def select_daily_candidates(results, *, currencies, count=5):
             reasons.append(f"Volume is {v['RelVolume20']:.2f}x its 20-session average")
         else:
             reasons.append("Relative shortlist selection; no strong trend confirmation")
+        if prior is not None:
+            prefix = "Repeat from" if item.shortlist["repeat"] else "New versus"
+            reasons.append(f"{prefix} {prior[0]}")
         replacements[item.symbol] = replace(item, candidate_rank=rank,
             selection_reasons=tuple(reasons), override_next_day_label=f"Daily Candidate #{rank}")
     return [replacements.get(item.symbol, item) for item in reviewed]

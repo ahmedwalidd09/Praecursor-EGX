@@ -4,6 +4,10 @@ Status: **Prepared `v0.8.0` on `main` (Phase 8 Live Terminal local bundle built 
 Target Version: `0.8.0`
 Shipped Commits: `ca59667` (`v0.5.0`), `2b77733` (hygiene), `eef39f5` (snapshot sync), `12e1d5e` (cron pinger), `a81e2b6` (cleanup), `5223e99` (compact overflow & release zip CI), `4ff67a1` (Step 5 data quality), `74ad2e0` / `7d11851` / `ef0c95f` (`v0.6.0`), `d70ff22` (Phase 7C update check), `c178e8d` / `de2f28e` / `bd6d292` / `6e3f904` (`v0.7.0` FUI Redesign Parts 1–4)
 
+## Pending review on 19 December 2026
+
+Candidate details now keep complete explanations and respect paper-order dates. The table distinguishes selected repeats and new picks from currency verification. The regression fixture covers an older order for a repeated symbol. No installed bundle was replaced.
+
 ## Delivered Artifacts
 - **Local `v0.8.0` Native Executable (Portable One-Dir Windowed Bundle)**: `dist/Praecursor/Praecursor.exe` (`13.63 MB` exe / `147.86 MB` total bundle, zero WebEngine/Chromium, zero PyTorch/XGBoost/LightGBM, zero bundled secrets/`gh_dispatch.bin`/`halan_oauth.bin`/`tickets.json`/`scalp_shadow.json`/DBs)
   - **Executable SHA-256**: `88f1b535c71084c088a3d79b6fac6b771265868139aacc3c1afc0559136977b8` (`dist/Praecursor/SHA256SUMS.txt`, `dist/Praecursor/BUILD_INFO.json`)

@@ -75,6 +75,13 @@ def shortlist_eligibility_text(row: dict[str, Any]) -> str:
         status = shortlist.get("status")
         if excl:
             return f"Excluded ({excl})"
+        if row.get("candidate_rank") is not None:
+            repeat = shortlist.get("repeat")
+            if isinstance(repeat, bool):
+                return "Selected (repeat)" if repeat else "Selected (new)"
+            return "Selected"
+        if status == "verified":
+            return "Eligible" if "exclusion" in shortlist and shortlist.get("currency") == "EGP" else "Currency verified"
         if status:
             return str(status).replace("_", " ").capitalize()
     if row.get("candidate_rank") is not None:
@@ -100,7 +107,7 @@ def paper_eligibility_map(snapshot: dict[str, Any] | None) -> dict[tuple[str, st
 def paper_eligibility_text(row: dict[str, Any], paper_map: dict[tuple[str, str], dict[str, Any]], target_session: str | None = None) -> str:
     """Return explicit paper scenario decision distinct from shortlist selection."""
     sym = str(row.get("symbol") or "").upper()
-    order = paper_map.get((str(target_session or ""), sym)) or paper_map.get(("", sym))
+    order = paper_map.get((str(target_session or ""), sym))
     if not order:
         return "—" if row.get("candidate_rank") is None else "Not in paper log"
     decision = str(order.get("decision") or "unknown").replace("_", " ").capitalize()

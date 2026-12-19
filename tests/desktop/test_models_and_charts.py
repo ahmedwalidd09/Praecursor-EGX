@@ -27,6 +27,35 @@ from praecursor.desktop.widgets.price_chart import (
 )
 
 
+def test_saved_repeat_and_signal_text_do_not_inherit_an_older_paper_order(qt_app, isolated_env, sample_snapshot):
+    from praecursor.desktop.models.candidates import (
+        paper_eligibility_map, paper_eligibility_text, shortlist_eligibility_text,
+    )
+
+    saved = sample_snapshot
+    row = saved["signals"][0]
+    row.update(candidate_rank=1, shortlist={"status": "verified", "currency": "EGP", "repeat": True, "exclusion": None},
+               selection_reasons=["Trend", "Repeat from 2026-11-26"],
+               next_day_reasons="Volume resistance observed; Stop below support")
+    old = dict(session="2026-11-26", symbol=row["symbol"], decision="watch_only", reasons=["old order"])
+    saved["paper"] = dict(session=old["session"], orders=[old])
+    assert shortlist_eligibility_text(row) == "Selected (repeat)"
+    assert paper_eligibility_text(row, paper_eligibility_map(saved), saved["target_session"]) == "Not in paper log"
+    page = CandidatesPage(load_settings()[0])
+    page.update_snapshot(saved)
+    page.select_symbol(row["symbol"])
+    detail = page.detail.reasons_body.text()
+    assert "Repeat from 2026-11-26" in detail
+    assert "Volume resistance observed" in detail and "Stop below support" in detail
+    assert "old order" not in detail and "Watch only" not in detail
+    row["shortlist"]["repeat"] = False
+    assert shortlist_eligibility_text(row) == "Selected (new)"
+    assert "Watch only" in paper_eligibility_text(row, paper_eligibility_map(saved), old["session"])
+    row["candidate_rank"] = None
+    assert shortlist_eligibility_text(row) == "Eligible"
+    page.close()
+
+
 def test_fmt_num_and_numeric_sorting(sample_snapshot):
     assert fmt_num(None) == "—"
     assert fmt_num(float("nan")) == "—"

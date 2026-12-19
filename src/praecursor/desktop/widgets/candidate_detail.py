@@ -262,6 +262,7 @@ class CandidateDetailPanel(ChamferedFrame):
         self.reasons_body = QLabel("—")
         self.reasons_body.setProperty("role", "secondary")
         self.reasons_body.setWordWrap(True)
+        self.reasons_body.setTextFormat(Qt.TextFormat.PlainText)
         self.reasons_body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.reasons_body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self._layout.addWidget(self.reasons_body)
@@ -430,12 +431,18 @@ class CandidateDetailPanel(ChamferedFrame):
             f"Source Agreement / Consensus: {fmt_num(row.get('consensus_confidence'), 2)}"
         )
 
-        reasons = list(row.get("selection_reasons") or []) + list(row.get("next_day_reasons") or [])
+        reasons = []
+        for key in ("selection_reasons", "next_day_reasons"):
+            value = row.get(key)
+            if isinstance(value, str):
+                reasons.extend(part.strip() for part in value.split("; ") if part.strip())
+            elif isinstance(value, (list, tuple)):
+                reasons.extend(value)
         shortlist = row.get("shortlist") or {}
         shortlist_txt = shortlist_eligibility_text(row)
         target_session = (snapshot or {}).get("target_session")
         p_map = paper_eligibility_map(snapshot)
-        paper_order = p_map.get((str(target_session or ""), sym.upper())) or p_map.get(("", sym.upper()))
+        paper_order = p_map.get((str(target_session or ""), sym.upper()))
         paper_txt = paper_eligibility_text(row, p_map, target_session)
         paper_reasons = ", ".join(str(x) for x in (paper_order or {}).get("reasons") or [])
         paper_line = f"Paper scenario: {paper_txt}" + (f" ({paper_reasons})" if paper_reasons else "")

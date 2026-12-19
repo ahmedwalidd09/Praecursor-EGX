@@ -1,5 +1,9 @@
 # Praecursor Native Windows Desktop Application
 
+## Shortlist review
+
+The Candidates table distinguishes eligibility from selection. A repeat or new label compares the saved pick with the original briefing for the immediately preceding session. When that evidence is unavailable, the app omits the comparison. Candidate details accept both saved reason lists and text. A dated briefing only shows paper orders from its own session.
+
 ## Architecture Overview
 Praecursor Desktop (`Praecursor.exe`, v0.8.0) is a genuine native Windows desktop application built with Python and **PySide6 / Qt 6 Widgets** (`src/praecursor/desktop/`).
 
